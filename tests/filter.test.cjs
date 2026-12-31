@@ -16,7 +16,7 @@ img[width="32"]{width:32px;height:32px}
 nav{background:#222}
 .feed article{height:auto;min-height:300px;scroll-snap-align:none}
 </style>`;
-const shell = content => "<!doctype html><html><head>" + css + "</head><body>" + content + "</body></html>";
+const shell = content => "<!doctype html><html><head><meta charset='utf-8'>" + css + "</head><body>" + content + "</body></html>";
 const reel = (id, title, marker = "", extra = "") => `<article id="${id}" data-post-id="${id}"><header><a href="/reel/${id}/">${title}</a> ${marker}</header><video></video><section data-testid="caption">${extra}</section></article>`;
 const feed = (id, marker = "", caption = "") => `<article id="${id}"><header><a href="/p/${id}/">Creator</a>${marker}</header><img width="400" height="420"><p data-testid="caption">${caption}</p></article>`;
 
@@ -32,7 +32,7 @@ async function run() {
   async function load(url, fixture, config = {}) {
     await page.unrouteAll();
     await page.route("**/*", route => {
-      if (route.request().resourceType() === "document") return route.fulfill({contentType:"text/html",body:shell(fixture)});
+      if (route.request().resourceType() === "document") return route.fulfill({contentType:"text/html; charset=utf-8",body:shell(fixture)});
       return route.abort();
     });
     await page.goto("https://www.instagram.com" + url);
@@ -256,6 +256,7 @@ async function run() {
         feed("split","<div><span>KI</span><span>–innhold</span></div>") +
         feed("label","<button aria-label='KI-innhold. Finn ut mer'></button>") +
         feed("normal","","KI-innhold") + "</div>", {enabled:false,aiEnabled:true});
+      assert.equal(await page.locator("#split header div").textContent(),"KI–innhold");
       assert.equal(await has("split","rb-v1-feed-ai"),true);
       assert.equal(await has("label","rb-v1-feed-ai"),true);
       assert.equal(await has("normal","rb-v1-feed-ai"),false);

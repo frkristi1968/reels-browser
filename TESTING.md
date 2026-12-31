@@ -3,7 +3,7 @@
 ## Utført i dette utviklingsmiljøet
 
 - JavaScript-syntakskontroll med `node --check app/src/main/assets/reels_filter.js`: bestått.
-- Femten deterministiske enhetstester med en simulert DOM: bestått.
+- Seksten deterministiske enhetstester med en simulert DOM: bestått.
 - Manifest og Android-ressursenes XML: syntakskontroll ved pakking.
 - GitHub Actions-konfigurasjon: inkludert. Versjon 0.1.0 besto 16 Chromium-tester, 10 simulerte DOM-tester, kompilering og lint. Versjon 0.1.1 la til tre nettlesertester for autentiseringsdialoger og ti JVM-tester av navigasjonsreglene. 0.1.2 legger til fem JVM-tester av Facebook OAuth, avgrensede landingssider og domenevalidering.
 

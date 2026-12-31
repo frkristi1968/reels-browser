@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(__dirname, '../app/src/main/assets/reel
 const FOLLOWING=4;
 class Element {
   constructor(tag, attrs={}, children=[], text='', rect={top:0,bottom:720,width:390,height:720,left:0,right:390}) {
-    this.tagName=tag.toUpperCase(); this.attrs=attrs; this.children=[]; this.ownText=text; this.rect=rect;
+    this.nodeType=1; this.tagName=tag.toUpperCase(); this.attrs=attrs; this.children=[]; this.ownText=text; this.rect=rect;
     this.parentElement=null; this.classes=new Set(); this.paused=true; this.currentSrc='';
     this.scrollHeight=2160; this.clientHeight=720; this.scrollTop=0; this.overflowY='visible';
     this.classList={
@@ -21,6 +21,7 @@ class Element {
   get textContent(){ return this.ownText+this.children.map(c=>c.textContent).join(''); }
   set textContent(t){this.ownText=t;}
   get childElementCount(){return this.children.length;}
+  get childNodes(){return [...(this.ownText ? [{nodeType:3,textContent:this.ownText}] : []),...this.children];}
   set id(value){this.attrs.id=value;}
   get id(){return this.attrs.id||'';}
   getAttribute(name){return this.attrs[name]??null;}
@@ -167,5 +168,11 @@ check('Accessibility suffix and typographic dash normalized',()=>{
   const card=el('article',{'data-post-id':'ki1'},[video(),badge]);
   const {api}=fixture('/reels/',[card],{enabled:false,aiEnabled:true});
   assert(card.classes.has('rb-v1-reel-ai'));assert.equal(api.report().aiCount,1);
+});
+check('Split inline KI-innhold label recognized',()=>{
+  const badge=el('div',{},[el('span',{},[],'KI'),el('span',{},[],'–innhold')]);
+  const card=el('article',{'data-post-id':'ki1'},[el('header',{},[badge]),video()]);
+  const {api}=fixture('/',[card],{enabled:false,aiEnabled:true});
+  assert(card.classes.has('rb-v1-feed-ai'));assert.equal(api.report().aiCount,1);
 });
 console.log(n+' mocked DOM checks passed.');
