@@ -102,6 +102,7 @@ class MainActivity : Activity() {
     private var generation = 0
     private var total = 0L
     private var aiTotal = 0L
+    private var latestAiInspection: IntArray? = null
     private var skips = 0L
     private var lastSession = ""
     private var lastCount = 0L
@@ -239,6 +240,7 @@ class MainActivity : Activity() {
         statsRow.addView(counter, LinearLayout.LayoutParams(0, -2, 1f))
         aiButton = action("KI av", "Slå KI-filteret av eller på") {
             aiEnabled = !aiEnabled
+            latestAiInspection = null
             preferences.edit().putBoolean("aiEnabled", aiEnabled).apply()
             updateChrome()
             syncFilter()
@@ -417,6 +419,7 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 generation++
+                latestAiInspection = null
                 ready = false
                 scriptInstalled = false
                 pageFailed = false
@@ -621,6 +624,11 @@ class MainActivity : Activity() {
                     if (overlay && fullscreen && customVideo == null) setFullscreen(false)
                     updateChrome()
                 }
+                val counts = intArrayOf(
+                    report.optInt("aiCandidates", -1), report.optInt("aiMapped", -1),
+                    report.optInt("aiUnresolved", -1), report.optInt("aiHidden", -1)
+                )
+                latestAiInspection = if (counts.all { it in 0..100_000 } && report.optBoolean("aiActive") == aiEnabled) counts else null
                 updateStats(report)
             }
         } catch (_: IllegalStateException) {
@@ -960,13 +968,14 @@ class MainActivity : Activity() {
             minHeight = dp(56)
             setOnCheckedChangeListener { _, checked ->
                 aiEnabled = checked
+                latestAiInspection = null
                 preferences.edit().putBoolean("aiEnabled", checked).apply()
                 updateChrome()
                 syncFilter()
             }
         }
         body.addView(aiSwitch)
-        body.addView(textLabel("Skjuler Reels og innlegg med KI-merking, f.eks. «AI info» eller «Laget med KI». Kan også omfatte redigert innhold. Umerket KI kan ikke oppdages sikkert.", 13f, muted).apply {
+        body.addView(textLabel("Skjuler Reels og innlegg med KI-merking, f.eks. «KI-innhold», «AI info» eller «Laget med KI». Kan også omfatte redigert innhold. Umerket KI kan ikke oppdages sikkert.", 13f, muted).apply {
             setPadding(0, 0, 0, dp(10))
         })
         val menuSwitch = Switch(this).apply {
@@ -993,6 +1002,7 @@ class MainActivity : Activity() {
             body.addView(action(title) { dialog.dismiss(); click() },
                 LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         }
+        addSetting("KI-diagnose") { showAiDiagnostics() }
         addSetting("Fortsett med Facebook") { showFacebookOptions() }
         addSetting("Innlogging og challenge") { showAuthenticationHelp() }
         addSetting("Nullstill filterstatistikk") {
@@ -1011,10 +1021,26 @@ class MainActivity : Activity() {
                 .setNegativeButton("Avbryt", null)
                 .setPositiveButton("Slett") { _, _ -> clearSession() }.show()
         }
-        body.addView(textLabel("Prototype 0.1.3 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
+        body.addView(textLabel("Prototype 0.1.4 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
             setPadding(0, dp(16), 0, 0)
         })
         dialog.show()
+    }
+
+    private fun showAiDiagnostics() {
+        val counts = latestAiInspection
+        val message = when {
+            !aiEnabled -> "KI-filteret er av. Slå på KI-filteret, åpne et merket innlegg eller en Reel og prøv på nytt."
+            authActive() -> "Filtrene er pauset mens du logger inn."
+            rendererGone || !ready || !AuthNavigationPolicy.filterAllowed(web.url) ->
+                "Åpne Reels eller Feed og vent til siden er lastet."
+            counts == null -> "Filteret har ikke rapportert ennå. Vent et øyeblikk og prøv igjen."
+            else -> "KI-filteret er aktivt.\n\nMulige KI-merker på siden: ${counts[0]}\nMerker knyttet til innlegg: ${counts[1]}\nMerker uten tilhørende innlegg: ${counts[2]}\nKI-merkede kort skjult nå: ${counts[3]}\n\nHvis et synlig KI-merke ikke blir stoppet, kan disse tallene hjelpe oss å finne feilen."
+        }
+        AlertDialog.Builder(this)
+            .setTitle("KI-diagnose")
+            .setMessage(message + "\n\nBare lokale tellere. Ingen personopplysninger eller nettinnhold sendes.")
+            .setPositiveButton("Lukk", null).show()
     }
 
     private fun clearSession() {

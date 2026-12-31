@@ -1,15 +1,15 @@
-# Testplan · 0.1.3
+# Testplan · 0.1.4
 
 ## Utført i dette utviklingsmiljøet
 
 - JavaScript-syntakskontroll med `node --check app/src/main/assets/reels_filter.js`: bestått.
-- Tretten deterministiske enhetstester med en simulert DOM: bestått.
+- Femten deterministiske enhetstester med en simulert DOM: bestått.
 - Manifest og Android-ressursenes XML: syntakskontroll ved pakking.
 - GitHub Actions-konfigurasjon: inkludert. Versjon 0.1.0 besto 16 Chromium-tester, 10 simulerte DOM-tester, kompilering og lint. Versjon 0.1.1 la til tre nettlesertester for autentiseringsdialoger og ti JVM-tester av navigasjonsreglene. 0.1.2 legger til fem JVM-tester av Facebook OAuth, avgrensede landingssider og domenevalidering.
 
 ## Ikke utført
 
-- Tjuefem Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
+- Trettien Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
 - Kotlin/Android-kompilering og Android lint: ikke utført; Gradle og Android SDK manglet lokalt.
 - APK-signering/installasjon, innlogging, persistering av cookies, live annonser, og fullskjerm på en Android-telefon: ikke testet.
 
@@ -56,4 +56,4 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 - Kontroller at et kort med begge merker forblir skjult hvis bare ett av filtrene slås av.
 - Et innlegg som bare omtaler KI i bildetekst eller kommentar, skal ikke klassifiseres basert på dette.
 - Under login/challenge må begge filtrene pauses. Verifiser Facebook-innlogging som beskrevet over.
-- Kontroller separat at side-by-side-APK-en installeres uten å fjerne 0.1.2, og at de to appene ikke deler lagring eller økt.
+- 0.1.4: Vis en Reel der «KI-innhold» står under kontonavnet, og kontroller at filteret hopper over den. Ved feil, åpne Meny → KI-diagnose og sjekk de lokale tallene.

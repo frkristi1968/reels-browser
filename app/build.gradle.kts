@@ -3,19 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val parallelInstall = providers.gradleProperty("parallelInstall").orNull == "true"
-
 android {
     namespace = "no.reelsbrowser.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = if (parallelInstall) "no.reelsbrowser.app.preview" else "no.reelsbrowser.app"
-        manifestPlaceholders["appLabel"] = if (parallelInstall) "@string/preview_app_name" else "@string/app_name"
+        applicationId = "no.reelsbrowser.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
     }
 
     buildTypes {

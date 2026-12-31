@@ -224,7 +224,7 @@ async function run() {
     await test("AI discussion in a Reel caption is not classified as a disclosure", async () => {
       await load("/reels/", "<main>" + reel("caption","Creator","","<span>AI info</span>") +
         reel("discussion","Creator","<span>AI info about today's news</span>") +
-        "<article id='plain'><video></video><div><span>AI info</span></div></article></main>",
+        "<article id='plain'><video></video><p><span>AI info</span></p></article></main>",
         {enabled:false,aiEnabled:true});
       assert.equal((await report()).aiCount,0);
     });
@@ -239,6 +239,64 @@ async function run() {
       await page.locator("#label").evaluate(e=>e.removeAttribute("aria-label"));
       await page.waitForFunction(()=>!document.getElementById("ai1").classList.contains("rb-v1-feed-ai"));
       assert.equal((await report()).aiCount,1);
+    });
+    await test("Norwegian KI-innhold disclosure under account name after video is skipped", async () => {
+      const card = "<article id='ki1' data-post-id='ki1'><video></video>" +
+        "<div><a href='/creator/'>Creator</a><div id='badge'>KI-innhold</div></div></article>";
+      await load("/reels/", "<main id='scroller'>" + card + reel("normal","Creator") + "</main>", {enabled:false,aiEnabled:true});
+      assert.equal(await has("ki1","rb-v1-reel-ai"),true);
+      assert.equal(await has("normal","rb-v1-reel-ai"),false);
+      assert.equal((await report()).aiCount,1);
+      assert.equal((await report()).skipCount,1);
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>500);
+      assert.equal((await report()).aiHidden,1);
+    });
+    await test("KI-innhold in a split localized badge and accessibility suffix is recognized", async () => {
+      await load("/", "<div class='feed'>" +
+        feed("split","<div><span>KI</span><span>–innhold</span></div>") +
+        feed("label","<button aria-label='KI-innhold. Finn ut mer'></button>") +
+        feed("normal","","KI-innhold") + "</div>", {enabled:false,aiEnabled:true});
+      assert.equal(await has("split","rb-v1-feed-ai"),true);
+      assert.equal(await has("label","rb-v1-feed-ai"),true);
+      assert.equal(await has("normal","rb-v1-feed-ai"),false);
+      assert.equal((await report()).aiCount,2);
+      assert.equal((await report()).aiHidden,2);
+    });
+    await test("KI-innhold feed label beneath media stays filtered across scans", async () => {
+      const card = "<article id='ai1'><img width='400'><div><a href='/creator/'>Creator</a>" +
+        "<span>KI-innhold</span></div></article>";
+      await load("/", "<div class='feed'>" + card + feed("normal") + "</div>", {enabled:false,aiEnabled:true});
+      for (let i=0;i<4;i++) await page.evaluate(()=>window.__reelsBrowserV1.scan());
+      assert.equal(await has("ai1","rb-v1-feed-ai"),true);
+      assert.equal(await has("normal","rb-v1-feed-ai"),false);
+      assert.equal((await report()).aiCount,1);
+    });
+    await test("KI-innhold in a div-based mobile feed card with distinct permalink", async () => {
+      const card = "<div id='ki1'><img width='400'><div><a href='/p/ki1/'>Creator</a>" +
+        "<span>KI-innhold</span></div></div>";
+      await load("/", "<main>"+card+"<div id='normal'><img width='400'><a href='/p/normal/'>Creator</a></div></main>",
+        {enabled:false,aiEnabled:true});
+      for (let i=0;i<4;i++) await page.evaluate(()=>window.__reelsBrowserV1.scan());
+      assert.equal(await has("ki1","rb-v1-feed-ai"),true);
+      assert.equal(await has("normal","rb-v1-feed-ai"),false);
+      assert.equal((await report()).aiCount,1);
+    });
+    await test("KI overlay next to one visible Reel maps to that Reel", async () => {
+      await load("/reels/", "<main id='scroller' style='position:relative'>" +
+        reel("ai1","Creator") + reel("normal","Creator") +
+        "<div style='position:absolute;top:650px;left:10px'>KI-innhold</div></main>",
+        {enabled:false,aiEnabled:true});
+      assert.equal((await report()).aiCount,1);
+      assert.equal(await has("normal","rb-v1-reel-ai"),false);
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>500);
+    });
+    await test("Diagnostic counts unattached label without hiding unrelated content", async () => {
+      await load("/", "<div>KI-innhold</div><div class='feed'>" + feed("normal") + "</div>", {enabled:false,aiEnabled:true});
+      const stats=await report();
+      assert(stats.aiCandidates>=1);
+      assert(stats.aiUnresolved>=1);
+      assert.equal(stats.aiHidden,0);
+      assert.equal(await has("normal","rb-v1-feed-ai"),false);
     });
     assert.deepEqual(errors, []);
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");

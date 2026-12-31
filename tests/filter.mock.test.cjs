@@ -76,7 +76,7 @@ function fixture(pathname, kids, config={}) {
     addEventListener:()=>{}
   };
   let timer=0;
-  const location={pathname,href:'https://www.instagram.com'+pathname};
+  const location={pathname,href:'https://www.instagram.com'+pathname,origin:'https://www.instagram.com'};
   const window={innerWidth:390,innerHeight:720,setTimeout:()=>++timer,setInterval:()=>++timer,addEventListener:()=>{},scrollBy:({top})=>{root.scrollTop+=top;}};
   const sandbox={window,document,location,URL,Node:{DOCUMENT_POSITION_FOLLOWING:FOLLOWING},HTMLVideoElement:Element,MutationObserver:class{observe(){}},getComputedStyle:node=>({overflowY:node.overflowY}),Date,Math};
   vm.runInNewContext(source,sandbox);
@@ -154,5 +154,18 @@ check('Dual-marked content is hidden by either active filter',()=>{
   api.configure({enabled:false});assert(!a.classes.has('rb-v1-feed-ad'));assert(a.classes.has('rb-v1-feed-ai'));
   api.configure({aiEnabled:false});assert(!a.classes.has('rb-v1-feed-ai'));
   api.configure({enabled:true});assert(a.classes.has('rb-v1-feed-ad'));
+});
+check('Exact Norwegian KI-innhold below account name after video',()=>{
+  const badge=el('span',{},[],'KI-innhold');
+  badge.rect={top:600,bottom:620,width:120,height:20,left:10,right:130};
+  const card=el('article',{'data-post-id':'ki1'},[video(),el('div',{},[el('a',{href:'/creator/'},[],'Creator'),badge])]);
+  const {api}=fixture('/reels/',[card,post('2')],{enabled:false,aiEnabled:true});
+  assert(card.classes.has('rb-v1-reel-ai'));assert.equal(api.report().aiCount,1);assert.equal(api.report().aiHidden,1);
+});
+check('Accessibility suffix and typographic dash normalized',()=>{
+  const badge=el('span',{'aria-label':'KI–innhold. Finn ut mer'});
+  const card=el('article',{'data-post-id':'ki1'},[video(),badge]);
+  const {api}=fixture('/reels/',[card],{enabled:false,aiEnabled:true});
+  assert(card.classes.has('rb-v1-reel-ai'));assert.equal(api.report().aiCount,1);
 });
 console.log(n+' mocked DOM checks passed.');
