@@ -28,7 +28,22 @@
   let observer = null;
 
   const normalized = value => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+  function authVisible() {
+    // Inspect only whether a visible authentication input exists. Do not read
+    // usernames, passwords, codes, form values, cookies or stored credentials.
+    const inputSelector = 'input[type="password"],input[autocomplete="one-time-code"],input[name="verificationCode" i],input[name="security_code" i],input[name="approvals_code" i],input[name="confirmationCode" i]';
+    return [...document.querySelectorAll(inputSelector)].some(input => {
+      const rect = input.getBoundingClientRect();
+      const style = getComputedStyle(input);
+      return rect.width > 0 && rect.height > 0 &&
+        style.display !== "none" && style.visibility !== "hidden" &&
+        !input.hidden;
+    });
+  }
   function mode() {
+    // Some sign-in and challenge dialogs appear over the Reels/feed route.
+    // Restore existing hidden elements instead of touching that dialog.
+    if (authVisible()) return "other";
     const path = location.pathname.toLowerCase();
     if (/^\/reels(?:\/|$)/.test(path) || /^\/reel(?:\/|$)/.test(path)) return "reels";
     if (path === "/" || /^\/feed(?:\/|$)/.test(path)) return "feed";
@@ -249,14 +264,14 @@
     }
   }
   function report() {
-    return { version: 1, session, count, skipCount, mode: mode(), active: enabled, hidden: activeRoots.size };
+    return { version: 1, session, count, skipCount, mode: mode(), authVisible: authVisible(), active: enabled, hidden: activeRoots.size };
   }
   function start() {
     if (observer) return;
     observer = new MutationObserver(schedule);
     observer.observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ["aria-label", "data-ad", "data-sponsored", "src", "href"]
+      attributeFilter: ["aria-label", "data-ad", "data-sponsored", "src", "href", "type", "autocomplete", "name", "hidden"]
     });
     window.addEventListener("scroll", schedule, { passive: true, capture: true });
     window.addEventListener("popstate", schedule);

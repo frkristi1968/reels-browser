@@ -44,19 +44,19 @@ jobs:
         with:
           cmdline-tools-version: 11076708
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - name: Build APK and run Android lint
-        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Build APK, unit tests and Android lint
+        run: gradle --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
       - name: Verify debug signature
         run: |
           "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk ReelsBrowser-0.1.0-debug.apk
-          sha256sum ReelsBrowser-0.1.0-debug.apk > ReelsBrowser-0.1.0-debug.apk.sha256
+          cp app/build/outputs/apk/debug/app-debug.apk ReelsBrowser-0.1.1-debug.apk
+          sha256sum ReelsBrowser-0.1.1-debug.apk > ReelsBrowser-0.1.1-debug.apk.sha256
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: ReelsBrowser-0.1.0-debug
+          name: ReelsBrowser-0.1.1-debug
           path: |
-            ReelsBrowser-0.1.0-debug.apk
-            ReelsBrowser-0.1.0-debug.apk.sha256
+            ReelsBrowser-0.1.1-debug.apk
+            ReelsBrowser-0.1.1-debug.apk.sha256
           if-no-files-found: error
           retention-days: 14

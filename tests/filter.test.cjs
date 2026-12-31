@@ -144,6 +144,31 @@ async function run() {
       assert.equal(await has("ad1","rb-v1-reel-ad"),true);
       assert.equal(await has("normal","rb-v1-reel-ad"),false);
     });
+    await test("Visible two-factor dialog on a feed route pauses filtering", async () => {
+      await load("/", "<nav id='nav'><a href='/explore/'>Explore</a><a href='/reels/'>Reels</a></nav><div class='feed'>"+feed("ad1","<span>Sponsored</span>")+"</div><div role='dialog'><input autocomplete='one-time-code' value='fixture-only'></div>");
+      assert.equal((await report()).authVisible,true);
+      assert.equal((await report()).mode,"other");
+      assert.equal((await report()).count,0);
+      assert.equal(await has("ad1","rb-v1-feed-ad"),false);
+      assert.equal(await has("nav","rb-v1-distraction"),false);
+      assert.equal(await page.locator("input").inputValue(),"fixture-only");
+    });
+    await test("Opening a password dialog restores content and closing it resumes filtering", async () => {
+      await load("/", "<nav id='nav'><a href='/explore/'>Explore</a><a href='/reels/'>Reels</a></nav><div class='feed'>"+feed("ad1","<span>Sponsored</span>")+"</div>");
+      assert.equal(await has("ad1","rb-v1-feed-ad"),true);
+      await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend","<div role='dialog' id='login'><input type='password'></div>"));
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().authVisible && !document.getElementById("ad1").classList.contains("rb-v1-feed-ad"));
+      assert.equal(await has("nav","rb-v1-distraction"),false);
+      await page.locator("#login").evaluate(e=>e.remove());
+      await page.waitForFunction(()=>!window.__reelsBrowserV1.report().authVisible && document.getElementById("ad1").classList.contains("rb-v1-feed-ad"));
+      assert.equal((await report()).count,1);
+    });
+    await test("Hidden password inputs do not pause ordinary Reels", async () => {
+      await load("/reels/", "<input type='password' style='display:none'><main>"+reel("ad1","Brand","<span>Sponsored</span>")+reel("normal","Creator")+"</main>");
+      assert.equal((await report()).authVisible,false);
+      assert.equal((await report()).count,1);
+      assert.equal(await has("ad1","rb-v1-reel-ad"),true);
+    });
     assert.deepEqual(errors, []);
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");
   } finally {

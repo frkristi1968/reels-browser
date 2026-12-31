@@ -50,8 +50,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REELS = "https://www.instagram.com/reels/"
         private const val FEED = "https://www.instagram.com/"
-        private const val SIGN_IN = "https://www.instagram.com/accounts/login/"
-        private val TRUSTED_HOSTS = setOf("www.instagram.com", "instagram.com", "m.instagram.com")
+        private const val SIGN_IN = "https://www.instagram.com/accounts/login/?next=%2Freels%2F"
+        private const val ACCOUNT_CENTER = "https://accountscenter.instagram.com/"
         private const val PREFS = "reels_browser_v1"
         private const val POLL_INTERVAL = 800L
     }
@@ -101,6 +101,13 @@ class MainActivity : Activity() {
     private var customVideo: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var fullscreenBeforeVideo = false
+    private var authInProgress = false
+    private var authOverlayVisible = false
+    private var authCookiePolicy = false
+    private var navigationUrl: String? = null
+
+    private fun authActive(): Boolean = authInProgress || authOverlayVisible ||
+        AuthNavigationPolicy.authentication(navigationUrl)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -117,12 +124,18 @@ class MainActivity : Activity() {
         hideMenus = preferences.getBoolean("hideMenus", true)
         total = preferences.getLong("total", 0)
         skips = preferences.getLong("skips", 0)
+        authInProgress = savedInstanceState?.getBoolean("authInProgress", false) ?: false
         filterSource = assets.open("reels_filter.js").bufferedReader().use { it.readText() }
         buildUi()
         configureWebView()
+        applyAuthenticationCookiePolicy()
         if (savedInstanceState?.getBundle("webState")?.let { web.restoreState(it) } == null) {
-            val lastTab = preferences.getString("tab", "reels")
-            navigate(if (lastTab == "feed") FEED else REELS)
+            if (!preferences.getBoolean("hasOpenedLogin", false) || authInProgress) {
+                startAuthentication()
+            } else {
+                val lastTab = preferences.getString("tab", "reels")
+                navigate(if (lastTab == "feed") FEED else REELS)
+            }
         }
         setFullscreen(savedInstanceState?.getBoolean("fullscreen", false) ?: false)
         updateChrome()
@@ -183,10 +196,14 @@ class MainActivity : Activity() {
         identity.addView(siteLabel)
         headerRow.addView(identity, LinearLayout.LayoutParams(0, -2, 1f))
         filterButton = action("Filter på", "Slå annonsefilteret av eller på") {
-            filterEnabled = !filterEnabled
-            preferences.edit().putBoolean("filterEnabled", filterEnabled).apply()
-            updateChrome()
-            syncFilter()
+            if (authActive()) {
+                showAuthenticationHelp()
+            } else {
+                filterEnabled = !filterEnabled
+                preferences.edit().putBoolean("filterEnabled", filterEnabled).apply()
+                updateChrome()
+                syncFilter()
+            }
         }
         headerRow.addView(filterButton, LinearLayout.LayoutParams(-2, dp(48)))
         header.addView(headerRow)
@@ -198,7 +215,14 @@ class MainActivity : Activity() {
         counter = textLabel("0 annonser skjult", 13f, accent, true)
         statsRow.addView(counter, LinearLayout.LayoutParams(0, -2, 1f))
         val refresh = action("Oppdater", "Last inn denne siden på nytt") {
-            if (!rendererGone) web.reload() else recreate()
+            if (rendererGone) recreate()
+            else if (authActive()) {
+                AlertDialog.Builder(this)
+                    .setTitle("Oppdatere sikkerhetssiden?")
+                    .setMessage("En omlasting kan avbryte en pågående sikkerhetskontroll. Godkjenn eventuelt først i Instagram-appen og gå tilbake hit.")
+                    .setNegativeButton("Behold siden", null)
+                    .setPositiveButton("Oppdater") { _, _ -> web.reload() }.show()
+            } else web.reload()
         }.apply { minHeight = dp(48) }
         statsRow.addView(refresh, LinearLayout.LayoutParams(-2, dp(48)))
         header.addView(statsRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -237,7 +261,7 @@ class MainActivity : Activity() {
             }
         })
         errorView.addView(action("Åpne innlogging") {
-            if (rendererGone) recreate() else navigate(SIGN_IN)
+            if (rendererGone) recreate() else startAuthentication()
         }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
         browserFrame.addView(errorView, FrameLayout.LayoutParams(-1, -1))
 
@@ -245,8 +269,8 @@ class MainActivity : Activity() {
             setBackgroundColor(chromeBackground)
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
-        reelsButton = action("Reels", "Åpne Reels") { navigate(REELS) }
-        feedButton = action("Feed", "Åpne Instagram-feeden") { navigate(FEED) }
+        reelsButton = action("Reels", "Åpne Reels") { navigateContent(REELS) }
+        feedButton = action("Feed", "Åpne Instagram-feeden") { navigateContent(FEED) }
         val full = action("Fullskjerm", "Gå til fullskjerm") { setFullscreen(true) }
         val settings = action("Meny", "Åpne innstillinger") { showSettings() }
         listOf(reelsButton, feedButton, full, settings).forEach { button ->
@@ -294,6 +318,8 @@ class MainActivity : Activity() {
         }
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
+            // Third-party cookies are temporarily enabled only during official
+            // authentication navigation and restored to the stricter default afterwards.
             setAcceptThirdPartyCookies(web, false)
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -321,8 +347,22 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val uri = request.url
-                if (trusted(uri)) return false
-                if (uri.scheme.equals("https", ignoreCase = true)) offerExternal(uri)
+                val destination = uri.toString()
+                if (AuthNavigationPolicy.allowed(destination)) {
+                    if (AuthNavigationPolicy.authentication(destination)) {
+                        authInProgress = true
+                        applyAuthenticationCookiePolicy()
+                    }
+                    return false
+                }
+                // Never send an unattended authentication redirect to an external app.
+                if (uri.scheme.equals("https", ignoreCase = true) && request.hasGesture()) {
+                    offerExternal(uri)
+                } else if (authActive()) {
+                    Toast.makeText(this@MainActivity,
+                        "En ukjent videresending ble blokkert. Behold sikkerhetssiden og bruk en av Instagrams egne innloggingsmetoder.",
+                        Toast.LENGTH_LONG).show()
+                }
                 return true
             }
 
@@ -331,24 +371,43 @@ class MainActivity : Activity() {
                 ready = false
                 scriptInstalled = false
                 pageFailed = false
+                authOverlayVisible = false
+                navigationUrl = url
                 errorView.visibility = View.GONE
+                // shouldOverrideUrlLoading is not called for every form POST.
+                // Stop unapproved top-level loads as soon as WebView reports them.
+                if (url != "about:blank" && !AuthNavigationPolicy.allowed(url)) {
+                    view.stopLoading()
+                    showError("Videresendingen gikk utenfor de godkjente HTTPS-sidene til Instagram og Meta.")
+                    return
+                }
+                updateAuthenticationState(url, finished = false)
                 updateChrome()
             }
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
-                ready = !pageFailed && trustedUrl(url)
+                ready = !pageFailed && AuthNavigationPolicy.allowed(url)
+                navigationUrl = url
+                updateAuthenticationState(url, finished = false)
                 syncFilter()
                 updateChrome()
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                ready = !pageFailed && trustedUrl(url)
+                ready = !pageFailed && AuthNavigationPolicy.allowed(url)
+                navigationUrl = url
+                if (ready) updateAuthenticationState(url, finished = true)
                 CookieManager.getInstance().flush()
                 syncFilter()
                 updateChrome()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                navigationUrl = url
+                if (AuthNavigationPolicy.allowed(url)) {
+                    updateAuthenticationState(url, finished = ready && !pageFailed)
+                    syncFilter()
+                }
                 updateChrome()
             }
 
@@ -379,15 +438,52 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun trusted(uri: Uri?): Boolean {
-        if (uri == null) return false
-        val host = uri.host?.lowercase() ?: return false
-        return uri.scheme.equals("https", ignoreCase = true) &&
-            host in TRUSTED_HOSTS && uri.userInfo == null &&
-            (uri.port == -1 || uri.port == 443)
+    private fun applyAuthenticationCookiePolicy() {
+        if (!::web.isInitialized || rendererGone) return
+        val allow = authActive()
+        if (allow != authCookiePolicy) {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(web, allow)
+            authCookiePolicy = allow
+        }
     }
 
-    private fun trustedUrl(url: String?): Boolean = url != null && runCatching { trusted(Uri.parse(url)) }.getOrDefault(false)
+    private fun updateAuthenticationState(url: String?, finished: Boolean) {
+        if (AuthNavigationPolicy.authentication(url)) {
+            authInProgress = true
+            authOverlayVisible = false
+            if (fullscreen && customVideo == null) setFullscreen(false)
+        } else if (finished && AuthNavigationPolicy.allowed(url)) {
+            authInProgress = false
+            if (!AuthNavigationPolicy.filterAllowed(url)) authOverlayVisible = false
+        }
+        applyAuthenticationCookiePolicy()
+    }
+
+    private fun startAuthentication() {
+        if (rendererGone) { recreate(); return }
+        authInProgress = true
+        authOverlayVisible = false
+        preferences.edit().putBoolean("hasOpenedLogin", true).apply()
+        applyAuthenticationCookiePolicy()
+        if (fullscreen) setFullscreen(false)
+        navigate(SIGN_IN)
+    }
+
+    private fun navigateContent(url: String) {
+        if (!authActive()) {
+            navigate(url)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Forlate sikkerhetssiden?")
+            .setMessage("Fullfør først Instagrams forespørsel om kode eller godkjenning. Hvis du allerede er godkjent, kan du fortsette til innholdet.")
+            .setNegativeButton("Behold sikkerhetssiden", null)
+            .setPositiveButton("Fortsett") { _, _ ->
+                authInProgress = false
+                authOverlayVisible = false
+                navigate(url)
+            }.show()
+    }
 
     private fun offerExternal(uri: Uri) {
         if (isFinishing) return
@@ -409,7 +505,9 @@ class MainActivity : Activity() {
             recreate()
             return
         }
-        if (!trustedUrl(url)) return
+        if (!AuthNavigationPolicy.allowed(url)) return
+        navigationUrl = url
+        updateAuthenticationState(url, finished = false)
         if (url == REELS || url == FEED) {
             preferences.edit().putString("tab", if (url == REELS) "reels" else "feed").apply()
         }
@@ -428,7 +526,8 @@ class MainActivity : Activity() {
     }
 
     private fun syncFilter() {
-        if (!active || !ready || polling || rendererGone || !trustedUrl(web.url)) return
+        // Do not inject or read any DOM data on dedicated authentication pages.
+        if (!active || !ready || polling || rendererGone || authInProgress || !AuthNavigationPolicy.filterAllowed(web.url)) return
         polling = true
         val epoch = generation
         val install = if (scriptInstalled) "" else filterSource
@@ -438,7 +537,8 @@ class MainActivity : Activity() {
             (function(){
               if (location.protocol !== 'https:' ||
                  !['www.instagram.com','instagram.com','m.instagram.com'].includes(location.hostname) ||
-                 (location.port && location.port !== '443')) return null;
+                 (location.port && location.port !== '443') ||
+                 !(/^\/(?:reels|reel|feed)(?:\/|$)/i.test(location.pathname) || location.pathname === '/')) return null;
               ${install}
               if (!window.__reelsBrowserV1 || window.__reelsBrowserV1.version !== 1) return null;
               window.__reelsBrowserV1.configure({enabled:${filterEnabled},hideMenus:${hideMenus}});
@@ -448,7 +548,7 @@ class MainActivity : Activity() {
         try {
             web.evaluateJavascript(js) { raw ->
                 polling = false
-                if (generation != epoch || rendererGone || isFinishing || !trustedUrl(web.url)) return@evaluateJavascript
+                if (generation != epoch || rendererGone || isFinishing || !AuthNavigationPolicy.filterAllowed(web.url)) return@evaluateJavascript
                 val report = runCatching {
                     val decoded = JSONTokener(raw ?: "null").nextValue()
                     if (decoded is String && decoded.length <= 1024) JSONObject(decoded) else null
@@ -458,6 +558,13 @@ class MainActivity : Activity() {
                     return@evaluateJavascript
                 }
                 scriptInstalled = true
+                val overlay = report.optBoolean("authVisible", false)
+                if (overlay != authOverlayVisible) {
+                    authOverlayVisible = overlay
+                    applyAuthenticationCookiePolicy()
+                    if (overlay && fullscreen && customVideo == null) setFullscreen(false)
+                    updateChrome()
+                }
                 updateStats(report)
             }
         } catch (_: IllegalStateException) {
@@ -502,22 +609,86 @@ class MainActivity : Activity() {
         filterButton.setTextColor(if (filterEnabled) chromeBackground else ink)
         filterButton.background = rounded(if (filterEnabled) accent else raised, 12)
         filterButton.contentDescription = if (filterEnabled) "Annonsefilter på. Trykk for å slå av." else "Annonsefilter av. Trykk for å slå på."
-        val url = if (!rendererGone) web.url.orEmpty() else ""
+        val url = if (!rendererGone) (navigationUrl ?: web.url).orEmpty() else ""
+        val host = AuthNavigationPolicy.displayHost(url)
         val path = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
-        val isReels = path.startsWith("/reels") || path.startsWith("/reel/")
-        val isFeed = path == "/" || path.startsWith("/feed")
+        val filterRoute = AuthNavigationPolicy.filterAllowed(url)
+        val isReels = filterRoute && (path.startsWith("/reels") || path.startsWith("/reel/"))
+        val isFeed = filterRoute && (path == "/" || path.startsWith("/feed"))
+        if (authActive()) {
+            counter.text = "Innlogging • filter pauset"
+            counter.setTextColor(muted)
+            filterButton.text = "Hjelp"
+            filterButton.setTextColor(chromeBackground)
+            filterButton.background = rounded(accent, 12)
+            filterButton.contentDescription = "Hjelp med Instagram-innlogging og sikkerhetskontroll"
+        }
         reelsButton.setTextColor(if (isReels) accent else ink)
         reelsButton.background = rounded(if (isReels) raised else surface)
         feedButton.setTextColor(if (isFeed) accent else ink)
         feedButton.background = rounded(if (isFeed) raised else surface)
         siteLabel.text = when {
-            pageFailed -> "Frakoblet"
+            pageFailed -> "Tilkoblingsfeil"
+            authActive() -> if (host.isNotEmpty()) host else "Sikker innlogging"
             !ready -> "Kobler til instagram.com …"
             isReels -> "instagram.com / reels"
             isFeed -> "instagram.com / feed"
-            path.startsWith("/accounts") -> "instagram.com / konto"
+            host.isNotEmpty() -> host
             else -> "instagram.com"
         }
+    }
+
+    private fun openOfficialInstagram() {
+        val intent = packageManager.getLaunchIntentForPackage("com.instagram.android")
+        if (intent == null) {
+            Toast.makeText(this, "Åpne den offisielle Instagram-appen manuelt og gå tilbake hit etter godkjenning.", Toast.LENGTH_LONG).show()
+            return
+        }
+        try { startActivity(intent) }
+        catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Instagram-appen kunne ikke åpnes.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showAuthenticationHelp() {
+        val body = vertical().apply { setPadding(dp(22), dp(10), dp(22), dp(8)) }
+        body.addView(textLabel("Instagram må selv sende sikkerhetskontrollen. Bruk alternativene Instagram viser på den gjeldende sikkerhetssiden.", 14f, ink))
+        body.addView(textLabel("Google Authenticator: velg autentiseringsapp som metode og tast en fersk kode. Hvis du får «feil kode», velg Prøv en annen måte, SMS eller godkjenning i Instagram hvis alternativet tilbys.", 13f, muted).apply {
+            setPadding(0, dp(10), 0, dp(12))
+        })
+        body.addView(textLabel("Hvis Instagram ber om godkjenning på en annen enhet, åpne den offisielle appen og godkjenn bare din egen innlogging. Gå deretter tilbake til Reels Browser uten å laste siden på nytt.", 13f, muted).apply {
+            setPadding(0, 0, 0, dp(12))
+        })
+        val scroll = ScrollView(this).apply { addView(body) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Innlogging og challenge")
+            .setView(scroll)
+            .setPositiveButton("Fortsett her", null)
+            .create()
+        fun addChoice(title: String, click: () -> Unit) {
+            body.addView(action(title) { dialog.dismiss(); click() },
+                LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
+        }
+        addChoice("Åpne offisiell Instagram-app") { openOfficialInstagram() }
+        addChoice("Start ny Instagram-innlogging") {
+            if (authActive()) {
+                AlertDialog.Builder(this).setTitle("Starte ny innlogging?")
+                    .setMessage("Dette kan avbryte den pågående sikkerhetskontrollen. Informasjonskapslene beholdes.")
+                    .setNegativeButton("Avbryt", null)
+                    .setPositiveButton("Start") { _, _ -> startAuthentication() }.show()
+            } else startAuthentication()
+        }
+        addChoice("Åpne Instagram Kontosenter") {
+            AlertDialog.Builder(this).setTitle("Åpne Kontosenter?")
+                .setMessage("Dette erstatter den nåværende siden. Ikke gjør det mens du venter på en sikkerhetskode eller godkjenning.")
+                .setNegativeButton("Avbryt", null)
+                .setPositiveButton("Åpne") { _, _ ->
+                    authInProgress = true
+                    applyAuthenticationCookiePolicy()
+                    navigate(ACCOUNT_CENTER)
+                }.show()
+        }
+        dialog.show()
     }
 
     private fun showSettings() {
@@ -562,7 +733,7 @@ class MainActivity : Activity() {
             body.addView(action(title) { dialog.dismiss(); click() },
                 LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         }
-        addSetting("Åpne Instagram-innlogging") { navigate(SIGN_IN) }
+        addSetting("Innlogging og challenge") { showAuthenticationHelp() }
         addSetting("Nullstill annonsestatistikk") {
             total = 0
             skips = 0
@@ -578,7 +749,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Avbryt", null)
                 .setPositiveButton("Slett") { _, _ -> clearSession() }.show()
         }
-        body.addView(textLabel("Prototype 0.1.0 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
+        body.addView(textLabel("Prototype 0.1.1 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
             setPadding(0, dp(16), 0, 0)
         })
         dialog.show()
@@ -597,11 +768,15 @@ class MainActivity : Activity() {
             WebStorage.getInstance().deleteAllData()
             web.clearCache(true)
             web.clearHistory()
-            navigate(SIGN_IN)
+            startAuthentication()
         }
     }
 
     private fun setFullscreen(value: Boolean) {
+        if (value && authActive() && customVideo == null) {
+            Toast.makeText(this, "Sikkerhetssiden viser alltid nettstedsdomenet.", Toast.LENGTH_SHORT).show()
+            return
+        }
         fullscreen = value
         header.visibility = if (value) View.GONE else View.VISIBLE
         footer.visibility = if (value) View.GONE else View.VISIBLE
@@ -662,6 +837,7 @@ class MainActivity : Activity() {
             outState.putBundle("webState", state)
         }
         outState.putBoolean("fullscreen", fullscreen)
+        outState.putBoolean("authInProgress", authActive())
     }
 
     override fun onDestroy() {
