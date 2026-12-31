@@ -27,6 +27,7 @@ async function run() {
     args:["--no-sandbox"]
   });
   const page = await browser.newPage({viewport:{width:390,height:720}});
+  page.setDefaultTimeout(12000);
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
   async function load(url, fixture, config = {}) {
@@ -45,7 +46,7 @@ async function run() {
   async function report() {return page.evaluate(() => window.__reelsBrowserV1.report());}
   async function has(id, cls) {return page.locator("#"+id).evaluate((e,c)=>e.classList.contains(c),cls);}
   async function test(name, fn) {
-    await fn(); passed++; console.log("PASS  " + name);
+    console.log("TEST  " + name); await fn(); passed++; console.log("PASS  " + name);
   }
   try {
     await test("Sponsored Reel hidden and next Reel scrolled into view", async () => {
@@ -306,8 +307,9 @@ async function run() {
     await test("Visible unmapped KI labels skip next Reel and precheck consecutive loaded labels", async () => {
       await load("/reels/", "<main id='scroller'>"+viewportCard("ki1",true)+viewportCard("ki2",true)+viewportCard("normal",false)+"</main>",
         {enabled:false,aiEnabled:true});
-      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>1250);
-      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiFallbackSuccess===2);
+      console.log("Precheck initial:", JSON.stringify(await report()), "scroll",await page.locator("#scroller").evaluate(e=>e.scrollTop));
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>1250, null, {timeout:12000});
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiFallbackSuccess===2, null, {timeout:12000});
       const stats=await report();
       assert.equal(stats.aiMapped,0);
       assert.equal(stats.aiCount,2);
