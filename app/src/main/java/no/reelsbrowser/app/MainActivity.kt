@@ -56,7 +56,7 @@ class MainActivity : Activity() {
         private const val POLL_INTERVAL = 800L
     }
 
-    private val background = Color.rgb(16, 20, 22)
+    private val chromeBackground = Color.rgb(16, 20, 22)
     private val surface = Color.rgb(27, 33, 36)
     private val raised = Color.rgb(38, 47, 50)
     private val muted = Color.rgb(156, 174, 175)
@@ -169,12 +169,12 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi() {
-        root = FrameLayout(this).apply { setBackgroundColor(background) }
+        root = FrameLayout(this).apply { setBackgroundColor(chromeBackground) }
         column = vertical()
         root.addView(column, FrameLayout.LayoutParams(-1, -1))
         header = vertical().apply {
             setPadding(dp(14), dp(10), dp(14), dp(9))
-            setBackgroundColor(background)
+            setBackgroundColor(chromeBackground)
         }
         val headerRow = horizontal()
         val identity = vertical()
@@ -220,7 +220,7 @@ class MainActivity : Activity() {
         errorView = vertical().apply {
             gravity = Gravity.CENTER
             setPadding(dp(28), dp(28), dp(28), dp(28))
-            setBackgroundColor(background)
+            setBackgroundColor(chromeBackground)
             visibility = View.GONE
         }
         errorView.addView(textLabel("Siden kunne ikke lastes", 21f, ink, true))
@@ -242,7 +242,7 @@ class MainActivity : Activity() {
         browserFrame.addView(errorView, FrameLayout.LayoutParams(-1, -1))
 
         footer = horizontal().apply {
-            setBackgroundColor(background)
+            setBackgroundColor(chromeBackground)
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         reelsButton = action("Reels", "Åpne Reels") { navigate(REELS) }
@@ -499,7 +499,7 @@ class MainActivity : Activity() {
         counter.text = if (total == 1L) "1 annonse skjult" else "$total annonser skjult"
         counter.setTextColor(if (filterEnabled) accent else muted)
         filterButton.text = if (filterEnabled) "Filter på" else "Filter av"
-        filterButton.setTextColor(if (filterEnabled) background else ink)
+        filterButton.setTextColor(if (filterEnabled) chromeBackground else ink)
         filterButton.background = rounded(if (filterEnabled) accent else raised, 12)
         filterButton.contentDescription = if (filterEnabled) "Annonsefilter på. Trykk for å slå av." else "Annonsefilter av. Trykk for å slå på."
         val url = if (!rendererGone) web.url.orEmpty() else ""
