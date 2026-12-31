@@ -1,15 +1,15 @@
-# Testplan · 0.1.4
+# Testplan · 0.1.5
 
 ## Utført i dette utviklingsmiljøet
 
 - JavaScript-syntakskontroll med `node --check app/src/main/assets/reels_filter.js`: bestått.
-- Seksten deterministiske enhetstester med en simulert DOM: bestått.
+- Atten deterministiske enhetstester med en simulert DOM: bestått.
 - Manifest og Android-ressursenes XML: syntakskontroll ved pakking.
 - GitHub Actions-konfigurasjon: inkludert. Versjon 0.1.0 besto 16 Chromium-tester, 10 simulerte DOM-tester, kompilering og lint. Versjon 0.1.1 la til tre nettlesertester for autentiseringsdialoger og ti JVM-tester av navigasjonsreglene. 0.1.2 legger til fem JVM-tester av Facebook OAuth, avgrensede landingssider og domenevalidering.
 
 ## Ikke utført
 
-- Trettien Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
+- Trettisju Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
 - Kotlin/Android-kompilering og Android lint: ikke utført; Gradle og Android SDK manglet lokalt.
 - APK-signering/installasjon, innlogging, persistering av cookies, live annonser, og fullskjerm på en Android-telefon: ikke testet.
 
@@ -57,3 +57,11 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 - Et innlegg som bare omtaler KI i bildetekst eller kommentar, skal ikke klassifiseres basert på dette.
 - Under login/challenge må begge filtrene pauses. Verifiser Facebook-innlogging som beskrevet over.
 - 0.1.4: Vis en Reel der «KI-innhold» står under kontonavnet, og kontroller at filteret hopper over den. Ved feil, åpne Meny → KI-diagnose og sjekk de lokale tallene.
+
+
+## 0.1.5: Akseptansetest for reservehopp
+
+- Med aktivt KI-filter, kontroller at en Reel merket KI-innhold under kontonavnet automatisk hoppes over også når ingen videokort kan identifiseres.
+- Ved to eller flere etterfølgende merkede Reels, sjekk at de hoppes over, og at neste ordinære Reel ikke hoppes over. Ulastet innhold kan først sjekkes ved visning.
+- Test manuell sveiping, settingsdialog, filter av og på, og sikkerhetssider. Reservehopp må ikke starte ved aktiv berøring, på feeden, på andre ruter eller under innlogging. Diagnose viser synlige uavklarte merker samt reserveforsøk, bekreftelser og forhåndssjekk.
+- Native Android-sveip er kompilert, men fysisk telefon må fortsatt testes. Nettlesertestene simulerer at et godkjent sveip flytter visningen, og tester begrenset antall forsøk.

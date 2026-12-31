@@ -48,7 +48,11 @@
   let route = "", activeRoots = new Set(), navRoots = new Set();
   let lastScroll = 0;
   let observer = null;
-  let aiInspection = { candidates: 0, mapped: 0, unresolved: 0, hidden: 0 };
+  let aiInspection = { candidates: 0, mapped: 0, unresolved: 0, hidden: 0, visible: 0 };
+  let fallbackEpisode = null, fallbackSerial = 0, swipeSerial = 0;
+  let fallbackAttempts = 0, fallbackSuccess = 0, nextKnownAI = 0, aheadCheckedTotal = 0;
+  let advanceAllowed = true, touching = false, manualUntil = 0;
+  const fallbackCounted = new Set();
   // The diagnostic report exports only counts, never page text or post IDs.
 
   const normalized = value => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -360,6 +364,214 @@
       else scroller.scrollBy({ top: step, left: 0, behavior: "auto" });
     }
   }
+  // In the real mobile layout many off-screen Reels may be in the DOM
+  // while their videos and attribution labels live in separate structures.
+  // A visible disclosure can safely request one next-Reel action even when
+  // we cannot identify a card to hide. Never hide a shared feed wrapper.
+  function visibleDisclosure(marker) {
+    if (!marker || marker.isConnected === false || marker.closest(AI_EXCLUDED) ||
+        marker.closest("p") || !aiLabel(marker)) return null;
+    const r = marker.getBoundingClientRect();
+    const w = window.innerWidth, h = window.innerHeight;
+    if (!(r.width > 0 && r.height > 0) || r.height > 96 || r.width > w + 4 ||
+        r.left >= w || r.right <= 0 || r.top >= h || r.bottom <= 0) return null;
+    const x = Math.max(1, Math.min(w - 1, (r.left + r.right) / 2));
+    const y = Math.max(1, Math.min(h - 1, (r.top + r.bottom) / 2));
+    // Attribution chips are on the visible Reel, generally below the
+    // midpoint. A strong accessibility/disclosure marker may occur higher.
+    if (y < h * .30 && !aiMetadata(marker)) return null;
+    for (let el = marker, depth = 0; el && depth < 40; el = el.parentElement, depth++) {
+      const st = getComputedStyle(el);
+      if (el.hidden || st.display === "none" || st.visibility === "hidden" ||
+          st.visibility === "collapse" || (st.opacity !== "" && st.opacity !== undefined && Number(st.opacity) < .05)) return null;
+      if (el !== marker && el !== document.body &&
+          /hidden|clip|auto|scroll/.test(st.overflowY || "")) {
+        const box = el.getBoundingClientRect();
+        if (y < box.top - 2 || y > box.bottom + 2) return null;
+      }
+    }
+    // Hit testing distinguishes active content from preloaded overlapping
+    // cards. Pointer-transparent overlay text can still be visibly rendered.
+    let hit = false;
+    if (typeof document.elementsFromPoint === "function") {
+      const hits = document.elementsFromPoint(x, y), top = hits[0];
+      hit = !!top && (top === marker || marker.contains(top) ||
+        (top.contains(marker) && top.getBoundingClientRect().height <= 96));
+      // Do NOT treat a preloaded label behind the current video as visible.
+      // A noninteractive chip may have pointer-events:none, in which case
+      // allow the exact phrase only when no unrelated covering UI hides it.
+      if (!hit) {
+        let transparent = false;
+        for (let p = marker, i = 0; p && i < 5; p = p.parentElement, i++) {
+          if (getComputedStyle(p).pointerEvents === "none") transparent = true;
+        }
+        const exact = /^(?:ki[- ]innhold|ai[- ]content|ai[- ]info|ki[- ]info(?:rmasjon)?|laget med ki|made with ai)$/.test(normalizeAI(marker.textContent || ""));
+        if (!transparent || !exact || !top ||
+            (!top.contains(marker) && !hits.some(el => el.contains(marker) && el.getBoundingClientRect().height <= 96))) return null;
+      }
+    }
+    return { marker, x, y, hit, area: r.width * r.height };
+  }
+  function fallbackScroller(marker) {
+    const candidates = [];
+    const addAncestors = start => {
+      for (let p = start, i = 0; p && i < 25; p = p.parentElement, i++) {
+        if (p === document.documentElement || p === document.body) continue;
+        const st = getComputedStyle(p), r = p.getBoundingClientRect();
+        if (r.height >= window.innerHeight * .40 && r.width >= window.innerWidth * .45 &&
+            /auto|scroll|overlay/.test(st.overflowY || "") &&
+            p.scrollHeight > p.clientHeight + 20 && !candidates.includes(p)) candidates.push(p);
+      }
+    };
+    addAncestors(marker);
+    if (typeof document.elementFromPoint === "function")
+      addAncestors(document.elementFromPoint(window.innerWidth * .5, window.innerHeight * .5));
+    const doc = document.scrollingElement || document.documentElement;
+    if (doc && doc.scrollHeight > doc.clientHeight + 20) candidates.push(doc);
+    return candidates.find(el => el.scrollHeight - el.clientHeight - el.scrollTop > 12) || candidates[0] || null;
+  }
+  function viewportMedia() {
+    let chosen = null, best = 0;
+    for (const el of document.querySelectorAll("video,canvas")) {
+      const r = el.getBoundingClientRect(), st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) continue;
+      const overlap = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0)) *
+        Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+      if (overlap > best && overlap >= window.innerHeight * window.innerWidth * .18) {
+        chosen = el; best = overlap;
+      }
+    }
+    return chosen;
+  }
+  function viewSnapshot(marker) {
+    const scroller = fallbackScroller(marker), media = viewportMedia();
+    return { marker, path: location.pathname, scroller,
+      scroll: scroller ? scroller.scrollTop : 0,
+      media, source: media && media.tagName === "VIDEO" ? (media.currentSrc || media.getAttribute("src") || "") : "" };
+  }
+  function viewChanged(before, after) {
+    if (before.path !== after.path) return true;
+    if (before.scroller && before.scroller === after.scroller &&
+        Math.abs(before.scroll - after.scroll) > window.innerHeight * .38) return true;
+    if (before.media && after.media &&
+        (before.media !== after.media || (before.source && after.source && before.source !== after.source))) return true;
+    return false;
+  }
+  function finishFallback(episode, now) {
+    if (!episode || !episode.actionAt || now - episode.actionAt > 5000) return;
+    // Only count a fallback if the marked view advanced or its visible
+    // marker disappeared after an attempted action. Never count a request.
+    if (!fallbackCounted.has(episode.id)) {
+      fallbackCounted.add(episode.id);
+      // Count prechecked consecutive labels only when the scroll distance
+      // actually passed their expected viewport(s).
+      const moved = episode.snapshot.scroller ?
+        Math.abs(episode.snapshot.scroller.scrollTop - episode.snapshot.scroll) : 0;
+      const steps = episode.plannedStep > 0 ? Math.floor((moved + episode.plannedStep * .15) / episode.plannedStep) : 0;
+      const confirmed = 1 + Math.min(episode.extraPlanned || 0, Math.max(0, steps - 1));
+      fallbackSuccess += confirmed;
+      aiCount += confirmed;
+    }
+  }
+  function noteFallbackAction(episode, now) {
+    if (episode.attempts === 0) skipCount++;
+    episode.attempts++;
+    episode.actionAt = now;
+    episode.request = 0;
+    fallbackAttempts++;
+    lastScroll = now;
+  }
+  function planAhead(candidates, selected, target) {
+    const step = Math.max(100, Math.min(window.innerHeight, target.clientHeight || window.innerHeight));
+    const currentBox = selected.marker.getBoundingClientRect();
+    const center = (currentBox.top + currentBox.bottom) / 2;
+    const offsets = new Set();
+    // Before scrolling, look for confirmed labels in successive, already
+    // laid-out viewport-sized cards in the same scroller. Do not infer
+    // anything about absent or unloaded labels.
+    if (target.contains(selected.marker)) {
+      for (const marker of candidates) {
+        if (!target.contains(marker) || selected.marker.contains(marker) || marker.contains(selected.marker)) continue;
+        const r = marker.getBoundingClientRect(), style = getComputedStyle(marker);
+        if (!(r.width > 0 && r.height > 0) || r.height > 96 ||
+            style.display === "none" || style.visibility === "hidden") continue;
+        if (Math.abs(r.left - currentBox.left) > window.innerWidth * .28) continue;
+        const delta = (r.top + r.bottom) / 2 - center;
+        const n = Math.round(delta / step);
+        if (n >= 1 && n <= 2 && Math.abs(delta - n * step) <= step * .16) offsets.add(n);
+      }
+    }
+    let hops = 1;
+    while (hops < 3 && offsets.has(hops) && target.scrollHeight - target.clientHeight - target.scrollTop > step * (hops + .5)) hops++;
+    nextKnownAI = hops - 1;
+    aheadCheckedTotal += nextKnownAI;
+    return { distance: step * hops, step, extra: hops - 1 };
+  }
+  function processFallback(candidates, kind, mappedCurrent) {
+    if (!aiEnabled || kind !== "reels") { fallbackEpisode = null; nextKnownAI = 0; return 0; }
+    const visible = candidates.map(visibleDisclosure).filter(Boolean);
+    // Prefer real hit-tested text and the compact lower-screen chip.
+    visible.sort((a, b) => Number(b.hit) - Number(a.hit) || b.y - a.y || a.area - b.area);
+    const selected = visible[0], now = Date.now();
+    if (!selected) {
+      if (fallbackEpisode && !visibleDisclosure(fallbackEpisode.marker)) finishFallback(fallbackEpisode, now);
+      fallbackEpisode = null;
+      nextKnownAI = 0;
+      return 0;
+    }
+    const snapshot = viewSnapshot(selected.marker);
+    const previous = fallbackEpisode;
+    if (previous && (viewChanged(previous.snapshot, snapshot) ||
+        (!previous.marker.contains(selected.marker) && !selected.marker.contains(previous.marker) &&
+         !visibleDisclosure(previous.marker)))) {
+      finishFallback(previous, now);
+      fallbackEpisode = null;
+    }
+    if (!fallbackEpisode) {
+      fallbackEpisode = { id: ++fallbackSerial, marker: selected.marker, snapshot,
+        attempts: 0, actionAt: 0, request: 0, triedScroll: false };
+    }
+    const ep = fallbackEpisode;
+    // Rebind to a nested equivalent badge if React replaced a wrapper.
+    ep.marker = selected.marker;
+    if (mappedCurrent) ep.request = 0;
+    if (mappedCurrent || !advanceAllowed || touching || now < manualUntil ||
+        (typeof document.visibilityState === "string" && document.visibilityState !== "visible") ||
+        now - lastScroll < 1150 || ep.attempts >= 3 || ep.request) return visible.length;
+    if (!ep.triedScroll) {
+      ep.triedScroll = true;
+      const target = snapshot.scroller;
+      if (target && target.scrollHeight - target.clientHeight - target.scrollTop > 12) {
+        ep.snapshot = snapshot;
+        noteFallbackAction(ep, now);
+        try {
+          const plan = planAhead(candidates, selected, target);
+          ep.plannedStep = plan.step;
+          ep.extraPlanned = plan.extra;
+          target.scrollBy({ top: plan.distance, left: 0, behavior: "auto" });
+        } catch (_) {}
+        return visible.length;
+      }
+    }
+    // No useful scroll container, or ordinary scroll did not advance.
+    // Native code will perform a single bounded upward swipe in its own
+    // WebView, only after it revalidates this request and user inactivity.
+    ep.request = ++swipeSerial;
+    return visible.length;
+  }
+  function claimAiSwipe(token) {
+    const ep = fallbackEpisode;
+    if (!aiEnabled || !advanceAllowed || mode() !== "reels" || touching ||
+        Date.now() < manualUntil || !ep || ep.request !== token || ep.attempts >= 3 ||
+        !visibleDisclosure(ep.marker)) return false;
+    const current = viewSnapshot(ep.marker);
+    if (viewChanged(ep.snapshot, current)) { ep.request = 0; schedule(); return false; }
+    ep.snapshot = current;
+    ep.plannedStep = 0;
+    ep.extraPlanned = 0;
+    noteFallbackAction(ep, Date.now());
+    return true;
+  }
   function updateNav(kind) {
     const next = new Set();
     if (hideMenus && (kind === "reels" || kind === "feed")) {
@@ -387,7 +599,8 @@
     const kind = mode();
     updateNav(kind);
     const next = new Map();
-    const inspection = { candidates: 0, mapped: 0, unresolved: 0, hidden: 0 };
+    const inspection = { candidates: 0, mapped: 0, unresolved: 0, hidden: 0, visible: 0 };
+    const unresolved = [];
     function add(root, reason) {
       if (!root) return;
       // Prefer already-chosen enclosing cards. Avoid counting the same
@@ -427,18 +640,20 @@
           inspection.mapped++;
           seen.add(marker);
           add(root, "ai");
-        } else inspection.unresolved++;
+        } else {
+          inspection.unresolved++;
+          if (kind === "reels") unresolved.push(marker);
+        }
       }
     }
     inspection.hidden = [...next.values()].filter(flags => flags.ai).length;
-    aiInspection = inspection;
     for (const root of activeRoots) if (!next.has(root)) clearAd(root);
     for (const [root, reasons] of next) mark(root, kind, reasons);
     activeRoots = new Set(next.keys());
-    if ((enabled || aiEnabled) && kind === "reels") {
-      const current = [...activeRoots].find(visibleReel);
-      if (current) skip(current);
-    }
+    const current = kind === "reels" ? [...activeRoots].find(visibleReel) : null;
+    inspection.visible = processFallback(unresolved, kind, !!current);
+    aiInspection = inspection;
+    if (current && advanceAllowed && !touching && Date.now() >= manualUntil) skip(current);
   }
   function schedule() {
     if (scheduled) return;
@@ -452,16 +667,21 @@
     const newEnabled = typeof options.enabled === "boolean" ? options.enabled : enabled;
     const newAI = typeof options.aiEnabled === "boolean" ? options.aiEnabled : aiEnabled;
     const newMenus = typeof options.hideMenus === "boolean" ? options.hideMenus : hideMenus;
-    if (newEnabled !== enabled || newAI !== aiEnabled || newMenus !== hideMenus) {
+    const newAdvance = typeof options.advanceAllowed === "boolean" ? options.advanceAllowed : advanceAllowed;
+    if (newEnabled !== enabled || newAI !== aiEnabled || newMenus !== hideMenus || newAdvance !== advanceAllowed) {
       enabled = newEnabled;
       aiEnabled = newAI;
       hideMenus = newMenus;
+      advanceAllowed = newAdvance;
+      if (!advanceAllowed && fallbackEpisode) fallbackEpisode.request = 0;
       scan();
     }
   }
   function report() {
     return { version: 1, session, count, aiCount, skipCount, mode: mode(), authVisible: authVisible(), active: enabled, aiActive: aiEnabled, hidden: activeRoots.size,
-      aiCandidates: aiInspection.candidates, aiMapped: aiInspection.mapped, aiUnresolved: aiInspection.unresolved, aiHidden: aiInspection.hidden };
+      aiCandidates: aiInspection.candidates, aiMapped: aiInspection.mapped, aiUnresolved: aiInspection.unresolved, aiHidden: aiInspection.hidden,
+      aiVisible: aiInspection.visible, aiFallbackAttempts: fallbackAttempts, aiFallbackSuccess: fallbackSuccess, aiNextKnown: aheadCheckedTotal,
+      aiSwipeRequest: aiEnabled && advanceAllowed && fallbackEpisode ? fallbackEpisode.request : 0 };
   }
   function start() {
     if (observer) return;
@@ -472,6 +692,10 @@
     });
     window.addEventListener("scroll", schedule, { passive: true, capture: true });
     window.addEventListener("popstate", schedule);
+    window.addEventListener("touchstart", () => { touching = true; manualUntil = Date.now() + 700; }, { passive: true, capture: true });
+    const touchEnd = () => { touching = false; manualUntil = Date.now() + 700; schedule(); };
+    window.addEventListener("touchend", touchEnd, { passive: true, capture: true });
+    window.addEventListener("touchcancel", touchEnd, { passive: true, capture: true });
     // Stop an automatically restarted hidden video.
     document.addEventListener("play", event => {
       if ((enabled || aiEnabled) && event.target instanceof HTMLVideoElement &&
@@ -482,7 +706,7 @@
     window.setInterval(schedule, 900);
     schedule();
   }
-  window.__reelsBrowserV1 = { version: 1, configure, report, scan };
+  window.__reelsBrowserV1 = { version: 1, configure, report, scan, claimAiSwipe };
   if (document.documentElement) start();
   else document.addEventListener("DOMContentLoaded", start, { once: true });
 })();

@@ -175,4 +175,19 @@ check('Split inline KI-innhold label recognized',()=>{
   const {api}=fixture('/',[card],{enabled:false,aiEnabled:true});
   assert(card.classes.has('rb-v1-feed-ai'));assert.equal(api.report().aiCount,1);
 });
+check('Unmapped visible KI badge requests forward scroll without hiding shared wrapper',()=>{
+  const chip=el('span',{},[],'KI-innhold');
+  chip.rect={top:620,bottom:642,width:100,height:22,left:30,right:130};
+  const {api,main}=fixture('/reels/',[chip],{enabled:false,aiEnabled:true});
+  assert.equal(api.report().aiMapped,0);assert.equal(api.report().aiFallbackAttempts,1);
+  assert.equal(main.scrollTop,720);assert.equal(api.report().aiCount,1);
+  chip.rect={top:-100,bottom:-78,width:100,height:22,left:30,right:130};
+  api.scan();assert.equal(api.report().aiFallbackSuccess,1);assert.equal(api.report().aiCount,1);
+});
+check('Offscreen unmapped KI badge never causes a scroll',()=>{
+  const chip=el('span',{},[],'KI-innhold');
+  chip.rect={top:1340,bottom:1362,width:100,height:22,left:30,right:130};
+  const {api,main}=fixture('/reels/',[chip],{enabled:false,aiEnabled:true});
+  assert.equal(api.report().aiVisible,0);assert.equal(api.report().aiFallbackAttempts,0);assert.equal(main.scrollTop,0);
+});
 console.log(n+' mocked DOM checks passed.');

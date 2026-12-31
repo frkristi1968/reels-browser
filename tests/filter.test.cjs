@@ -299,6 +299,92 @@ async function run() {
       assert.equal(stats.aiHidden,0);
       assert.equal(await has("normal","rb-v1-feed-ai"),false);
     });
+    const viewportCard = (id, marked) => "<div id='"+id+"' style='height:720px;position:relative;background:#444'>" +
+      "<div style='position:absolute;bottom:56px;left:30px'>Creator</div>" +
+      (marked ? "<span class='detected-badge' style='position:absolute;bottom:32px;left:30px'>KI-innhold</span>" : "") +
+      "</div>";
+    await test("Visible unmapped KI labels skip next Reel and precheck consecutive loaded labels", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("ki1",true)+viewportCard("ki2",true)+viewportCard("normal",false)+"</main>",
+        {enabled:false,aiEnabled:true});
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>1250);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiFallbackSuccess===2);
+      const stats=await report();
+      assert.equal(stats.aiMapped,0);
+      assert.equal(stats.aiCount,2);
+      assert.equal(stats.aiFallbackAttempts,1);
+      assert(stats.aiNextKnown>=1);
+      assert.equal(await has("normal","rb-v1-reel-ai"),false);
+    });
+    await test("Off-screen preloaded KI labels do not skip an ordinary current Reel", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",false)+viewportCard("ki1",true)+viewportCard("ki2",true)+"</main>",
+        {enabled:false,aiEnabled:true});
+      const stats=await report();
+      assert(stats.aiUnresolved>=2);
+      assert.equal(stats.aiVisible,0);
+      assert.equal(stats.aiFallbackAttempts,0);
+      assert.equal(stats.aiSwipeRequest,0);
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),0);
+    });
+    await test("Unmapped KI badge with no scrollable card issues one native swipe request", async () => {
+      await load("/reels/", "<main style='overflow:hidden;position:relative;height:720px'><span id='chip' style='position:absolute;left:30px;bottom:36px'>KI-innhold</span></main>",
+        {enabled:false,aiEnabled:true});
+      const stats=await report();
+      assert.equal(stats.aiMapped,0);
+      assert(stats.aiVisible>=1);
+      assert(stats.aiSwipeRequest>0);
+      assert.equal(stats.aiCount,0);
+      assert.equal(await page.evaluate(token=>window.__reelsBrowserV1.claimAiSwipe(token),stats.aiSwipeRequest),true);
+      assert.equal(await page.evaluate(token=>window.__reelsBrowserV1.claimAiSwipe(token),stats.aiSwipeRequest),false);
+      assert.equal((await report()).aiCount,0);
+      await page.locator("#chip").evaluate(e=>e.remove());
+      await page.evaluate(()=>window.__reelsBrowserV1.scan());
+      assert.equal((await report()).aiFallbackSuccess,1);
+      assert.equal((await report()).aiCount,1);
+    });
+    await test("An occluded preloaded KI badge cannot request a swipe", async () => {
+      await load("/reels/", "<main style='position:relative;overflow:hidden'>"+
+        "<span style='position:absolute;left:30px;bottom:36px;z-index:1'>KI-innhold</span>"+
+        "<div style='position:absolute;inset:0;background:#444;z-index:2'>Ordinary Reel</div></main>",
+        {enabled:false,aiEnabled:true});
+      const stats=await report();
+      assert(stats.aiUnresolved>=1);
+      assert.equal(stats.aiVisible,0);
+      assert.equal(stats.aiSwipeRequest,0);
+      assert.equal(stats.aiFallbackAttempts,0);
+    });
+    await test("Claim revalidates KI filter and visible marker before swipe", async () => {
+      await load("/reels/", "<main style='position:relative;overflow:hidden'><span id='chip' style='position:absolute;left:30px;bottom:36px'>KI-innhold</span></main>", {enabled:false,aiEnabled:true});
+      const token=(await report()).aiSwipeRequest;
+      assert(token>0);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:false}));
+      assert.equal(await page.evaluate(t=>window.__reelsBrowserV1.claimAiSwipe(t),token),false);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:true}));
+      const next=(await report()).aiSwipeRequest;
+      assert(next>0);
+      await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend","<div role='dialog'><input type='password'></div>"));
+      assert.equal(await page.evaluate(t=>window.__reelsBrowserV1.claimAiSwipe(t),next),false);
+      assert.equal((await report()).aiCount,0);
+    });
+    await test("Reserve mechanism stops after three unconfirmed attempts", async () => {
+      await load("/reels/", "<main style='position:relative;overflow:hidden'><span style='position:absolute;left:30px;bottom:36px'>KI-innhold</span></main>",
+        {enabled:false,aiEnabled:true});
+      const stats=await page.evaluate(()=>{
+        const api=window.__reelsBrowserV1;
+        let clock=Date.now();
+        Date.now=()=>clock;
+        for(let i=0;i<3;i++){
+          api.scan();
+          const token=api.report().aiSwipeRequest;
+          if(!token||!api.claimAiSwipe(token)) throw Error("missing swipe request "+i);
+          clock+=1600;
+        }
+        api.scan(); return api.report();
+      });
+      assert.equal(stats.aiFallbackAttempts,3);
+      assert.equal(stats.aiFallbackSuccess,0);
+      assert.equal(stats.aiCount,0);
+      assert.equal(stats.aiSwipeRequest,0);
+    });
     assert.deepEqual(errors, []);
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");
   } finally {

@@ -1,4 +1,4 @@
-# Reels Browser · Android-prototype 0.1.4
+# Reels Browser · Android-prototype 0.1.5
 
 En uavhengig, norsk Android-nettleser for Instagram Reels. Den viser den offisielle mobilnettsiden i Android WebView, ikke en klone av Instagram-appen. Brukeren logger inn hos Instagram selv og beholder den personlige nettfeeden.
 
@@ -25,7 +25,7 @@ Prosjektet inneholder `.github/workflows/build-android.yml`, en GitHub Actions-j
 1. Legg **innholdet i ReelsBrowser-mappen** i roten av en privat GitHub-repo, inkludert den skjulte `.github`-mappen.
 2. Push til `main` eller `master`, eller start **Build Reels Browser APK** manuelt under Actions.
 3. Workflow kjører syntetiske DOM-tester i Chromium, bygger Android med Gradle, utfører lint og verifiserer APK-signatur.
-4. Last ned artefaktet `ReelsBrowser-0.1.4-debug`. ZIP-filen inneholder én standard-APK og SHA-256-kontrollsum.
+4. Last ned artefaktet `ReelsBrowser-0.1.5-debug`. ZIP-filen inneholder én standard-APK og SHA-256-kontrollsum.
 5. Overfør selve .apk-filen til Android (f.eks. via Dropbox), åpne den og følg telefonens installasjonsdialog. Android kan kreve engangstillatelse til å installere apper fra den aktuelle filappen/nettleseren. Gi bare tillatelsen til en kjent, verifisert filkilde.
 
 Debug-APK er signert for testinstallasjon, ikke en produksjonsutgave til Google Play. En ny CI-jobb kan få en ny debug-nøkkel. Android krever samme signatur ved oppdateringer; derfor kan en senere debug-utgave kreve avinstallasjon, som også sletter den lokale Instagram-økten. For en langsiktig versjon bør en varig, beskyttet signeringsnøkkel konfigureres.
@@ -48,11 +48,13 @@ På Windows: `./bootstrap-gradle.ps1`, deretter `./gradlew.bat assembleDebug`.
 
 Eller kjør direkte `gradle assembleDebug`. APK fra lokal bygging: `app/build/outputs/apk/debug/app-debug.apk`.
 
-## KI-filter (oppdatert i 0.1.4)
+## KI-filter (oppdatert i 0.1.5)
 
 Trykk **KI av** i toppraden for å slå på KI-filteret, eller bruk egen bryter under Meny. Innstillingen huskes lokalt. Den virker uavhengig av annonsefilteret på Reels og vanlig feed. Korte, eksakte KI-opplysninger (for eksempel «KI-innhold», «AI info», «Made with AI» og «Laget med KI») eller eksplisitt KI-metadata knyttet til et individuelt kort kan bli filtrert. Vanlige kommentarer/bildetekster om KI blir ikke forsøkt klassifisert. Filteret analyserer ikke bilder, lyd eller video, og kan derfor ikke sikkert fange umerket KI-innhold. KI-merking kan også omfatte innhold som er redigert med KI. Statistikk føres separat; et innlegg som er både annonse og KI-merket, kan telle i begge kategorier.
 
 0.1.4 gjenkjenner også KI-innhold under kontonavnet, kompakte ki-merker etter medieelementet, og utvalgte merkestrukturer i mobilvisningen. **Meny → KI-diagnose** viser lokale tellere for kandidater, tilknyttede merker, uavklarte merker og skjulte kort. Ingen kontonavn eller annet nettinnhold sendes.
+
+0.1.5 legger til en reservefunksjon for Reels der et synlig KI-merke ikke kan knyttes til ett videokort. Den prøver å rulle videre eller utføre et avgrenset sveip i appens egen WebView. Den forhåndssjekker også neste innlastede kort og kan hoppe over flere etterfølgende merkede kort når plasseringen er entydig. Ukjente eller ikke innlastede kort sjekkes ved visning. Hopp stopper etter tre uvirksomme forsøk for samme visning; vanlige brukerhandlinger, bakgrunn og sikkerhetssider har forrang. En reserveteller øker først når merket forsvinner eller visningen har flyttet seg etter et forsøk.
 
 Fra 0.1.4 produseres kun standardversjonen. Tidligere side-ved-side-utgaver har eget app-ID og kan ikke oppdateres med standardfilen.
 

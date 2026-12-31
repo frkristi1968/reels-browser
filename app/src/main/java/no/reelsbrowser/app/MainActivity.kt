@@ -17,7 +17,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -103,6 +106,14 @@ class MainActivity : Activity() {
     private var total = 0L
     private var aiTotal = 0L
     private var latestAiInspection: IntArray? = null
+    private data class AiSwipe(val epoch: Int, val downTime: Long, val x: Float, val startY: Float, val endY: Float, var y: Float)
+    private var aiSwipe: AiSwipe? = null
+    private var claimingSwipe = false
+    private var lastSwipeSession = ""
+    private var lastSwipeToken = 0
+    private var lastSwipeAt = 0L
+    private var lastManualTouch = 0L
+    private var manualTouchActive = false
     private var skips = 0L
     private var lastSession = ""
     private var lastCount = 0L
@@ -240,6 +251,7 @@ class MainActivity : Activity() {
         statsRow.addView(counter, LinearLayout.LayoutParams(0, -2, 1f))
         aiButton = action("KI av", "Slå KI-filteret av eller på") {
             aiEnabled = !aiEnabled
+            if (!aiEnabled) cancelAiSwipe()
             latestAiInspection = null
             preferences.edit().putBoolean("aiEnabled", aiEnabled).apply()
             updateChrome()
@@ -418,6 +430,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                cancelAiSwipe()
                 generation++
                 latestAiInspection = null
                 ready = false
@@ -600,7 +613,7 @@ class MainActivity : Activity() {
                  !(/^\/(?:reels|reel|feed)(?:\/|$)/i.test(location.pathname) || location.pathname === '/')) return null;
               ${install}
               if (!window.__reelsBrowserV1 || window.__reelsBrowserV1.version !== 1) return null;
-              window.__reelsBrowserV1.configure({enabled:${filterEnabled},aiEnabled:${aiEnabled},hideMenus:${hideMenus}});
+              window.__reelsBrowserV1.configure({enabled:${filterEnabled},aiEnabled:${aiEnabled},hideMenus:${hideMenus},advanceAllowed:${hasWindowFocus() && active}});
               return JSON.stringify(window.__reelsBrowserV1.report());
             })()
         """.trimIndent()
@@ -626,14 +639,125 @@ class MainActivity : Activity() {
                 }
                 val counts = intArrayOf(
                     report.optInt("aiCandidates", -1), report.optInt("aiMapped", -1),
-                    report.optInt("aiUnresolved", -1), report.optInt("aiHidden", -1)
+                    report.optInt("aiUnresolved", -1), report.optInt("aiHidden", -1),
+                    report.optInt("aiVisible", -1), report.optInt("aiFallbackAttempts", -1),
+                    report.optInt("aiFallbackSuccess", -1), report.optInt("aiNextKnown", -1)
                 )
                 latestAiInspection = if (counts.all { it in 0..100_000 } && report.optBoolean("aiActive") == aiEnabled) counts else null
                 updateStats(report)
+                if (report.optBoolean("authVisible")) cancelAiSwipe()
+                else tryAiSwipe(report.optString("session"), report.optInt("aiSwipeRequest", 0))
             }
         } catch (_: IllegalStateException) {
             polling = false
         }
+    }
+
+    private fun reelsRoute(): Boolean {
+        if (rendererGone || !::web.isInitialized || !AuthNavigationPolicy.filterAllowed(web.url)) return false
+        val path = runCatching { Uri.parse(web.url ?: "").path.orEmpty() }.getOrDefault("")
+        return path == "/reels" || path.startsWith("/reels/") || path == "/reel" || path.startsWith("/reel/")
+    }
+
+    private fun canAiSwipe(): Boolean = active && ready && aiEnabled && !rendererGone &&
+        !pageFailed && !authActive() && customVideo == null && hasWindowFocus() &&
+        !manualTouchActive && SystemClock.uptimeMillis() - lastManualTouch >= 850 &&
+        web.width > dp(100) && web.height > dp(160) && reelsRoute()
+
+    private fun tryAiSwipe(session: String, token: Int) {
+        if (token !in 1..100_000 || session.isBlank() || session.length > 128 ||
+            claimingSwipe || aiSwipe != null || !canAiSwipe() ||
+            SystemClock.uptimeMillis() - lastSwipeAt < 950 ||
+            (session == lastSwipeSession && token == lastSwipeToken)) return
+        val epoch = generation
+        claimingSwipe = true
+        // Revalidate immediately before requesting a gesture: the label may
+        // have moved since the previous poll. No arbitrary script or URLs.
+        val js = """
+            (function(){
+              if (location.protocol !== 'https:' ||
+                 !['www.instagram.com','instagram.com','m.instagram.com'].includes(location.hostname) ||
+                 (location.port && location.port !== '443') ||
+                 !(/^\/(?:reels|reel)(?:\/|$)/i.test(location.pathname))) return false;
+              const f=window.__reelsBrowserV1;
+              return !!(f && f.version===1 && f.claimAiSwipe($token));
+            })()
+        """.trimIndent()
+        try {
+            web.evaluateJavascript(js) { accepted ->
+                claimingSwipe = false
+                if (accepted != "true" || generation != epoch || !canAiSwipe()) return@evaluateJavascript
+                lastSwipeSession = session
+                lastSwipeToken = token
+                lastSwipeAt = SystemClock.uptimeMillis()
+                beginAiSwipe(epoch)
+            }
+        } catch (_: IllegalStateException) { claimingSwipe = false }
+    }
+
+    private fun dispatchSwipeEvent(swipe: AiSwipe, action: Int, y: Float) {
+        if (rendererGone || !::web.isInitialized) return
+        val event = MotionEvent.obtain(swipe.downTime, SystemClock.uptimeMillis(),
+            action, swipe.x, y, 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        try { web.dispatchTouchEvent(event) } finally { event.recycle() }
+    }
+
+    private fun beginAiSwipe(epoch: Int) {
+        if (!canAiSwipe()) return
+        val down = SystemClock.uptimeMillis()
+        // Stay near the middle of content, clear of account and side buttons.
+        val x = web.width * .45f
+        val start = web.height * .72f
+        val end = web.height * .18f
+        val gesture = AiSwipe(epoch, down, x, start, end, start)
+        aiSwipe = gesture
+        dispatchSwipeEvent(gesture, MotionEvent.ACTION_DOWN, start)
+        val steps = 8
+        fun move(index: Int) {
+            handler.postDelayed({
+                if (aiSwipe !== gesture) return@postDelayed
+                if (generation != epoch || !canAiSwipe()) {
+                    cancelAiSwipe()
+                    return@postDelayed
+                }
+                gesture.y = gesture.startY + (gesture.endY - gesture.startY) * index / steps
+                dispatchSwipeEvent(gesture, MotionEvent.ACTION_MOVE, gesture.y)
+                if (index < steps) move(index + 1)
+                else {
+                    dispatchSwipeEvent(gesture, MotionEvent.ACTION_UP, gesture.endY)
+                    aiSwipe = null
+                    handler.postDelayed({ syncFilter() }, 250)
+                }
+            }, 34)
+        }
+        move(1)
+    }
+
+    private fun cancelAiSwipe() {
+        val gesture = aiSwipe ?: return
+        aiSwipe = null
+        dispatchSwipeEvent(gesture, MotionEvent.ACTION_CANCEL, gesture.y)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        lastManualTouch = SystemClock.uptimeMillis()
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            cancelAiSwipe()
+            manualTouchActive = true
+        } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            manualTouchActive = false
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            cancelAiSwipe()
+            manualTouchActive = false
+        }
+        if (::web.isInitialized && active && ready && !rendererGone) syncFilter()
     }
 
     private fun updateStats(report: JSONObject) {
@@ -674,7 +798,7 @@ class MainActivity : Activity() {
     private fun updateChrome() {
         if (!::filterButton.isInitialized) return
         counter.text = (if (total == 1L) "1 annonse skjult" else "$total annonser skjult") +
-            (if (aiEnabled || aiTotal > 0L) "\n$aiTotal KI-merkede skjult" else "")
+            (if (aiEnabled || aiTotal > 0L) "\n$aiTotal KI-merkede filtrert" else "")
         counter.setTextColor(if (filterEnabled || aiEnabled) accent else muted)
         aiButton.text = if (aiEnabled) "KI på" else "KI av"
         aiButton.setTextColor(if (aiEnabled) chromeBackground else ink)
@@ -946,7 +1070,7 @@ class MainActivity : Activity() {
     private fun showSettings() {
         val body = vertical().apply { setPadding(dp(22), dp(12), dp(22), dp(4)) }
         body.addView(textLabel("$total annonser skjult", 20f, accent, true))
-        body.addView(textLabel("$aiTotal KI-merkede innlegg skjult", 16f, accent, true))
+        body.addView(textLabel("$aiTotal KI-merkede innlegg filtrert", 16f, accent, true))
         body.addView(textLabel("$skips automatiske hopp forsøkt", 13f, muted).apply {
             setPadding(0, dp(4), 0, dp(10))
         })
@@ -968,6 +1092,7 @@ class MainActivity : Activity() {
             minHeight = dp(56)
             setOnCheckedChangeListener { _, checked ->
                 aiEnabled = checked
+                if (!aiEnabled) cancelAiSwipe()
                 latestAiInspection = null
                 preferences.edit().putBoolean("aiEnabled", checked).apply()
                 updateChrome()
@@ -1021,7 +1146,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Avbryt", null)
                 .setPositiveButton("Slett") { _, _ -> clearSession() }.show()
         }
-        body.addView(textLabel("Prototype 0.1.4 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
+        body.addView(textLabel("Prototype 0.1.5 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
             setPadding(0, dp(16), 0, 0)
         })
         dialog.show()
@@ -1035,7 +1160,7 @@ class MainActivity : Activity() {
             rendererGone || !ready || !AuthNavigationPolicy.filterAllowed(web.url) ->
                 "Åpne Reels eller Feed og vent til siden er lastet."
             counts == null -> "Filteret har ikke rapportert ennå. Vent et øyeblikk og prøv igjen."
-            else -> "KI-filteret er aktivt.\n\nMulige KI-merker på siden: ${counts[0]}\nMerker knyttet til innlegg: ${counts[1]}\nMerker uten tilhørende innlegg: ${counts[2]}\nKI-merkede kort skjult nå: ${counts[3]}\n\nHvis et synlig KI-merke ikke blir stoppet, kan disse tallene hjelpe oss å finne feilen."
+            else -> "KI-filteret er aktivt.\n\nMulige KI-merker på siden: ${counts[0]}\nMerker knyttet til innlegg: ${counts[1]}\nMerker uten tilhørende innlegg: ${counts[2]}\nKI-merkede kort skjult nå: ${counts[3]}\nSynlige KI-merker uten kort: ${counts[4]}\nReservehopp forsøkt: ${counts[5]}\nReservehopp bekreftet: ${counts[6]}\nForhåndsjekk: ${counts[7]} neste KI-merker\n\nHvis et synlig KI-merke ikke blir stoppet, kan disse tallene hjelpe oss å finne feilen."
         }
         AlertDialog.Builder(this)
             .setTitle("KI-diagnose")
@@ -1111,6 +1236,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        cancelAiSwipe()
+        manualTouchActive = false
         active = false
         handler.removeCallbacks(tick)
         CookieManager.getInstance().flush()
@@ -1132,6 +1259,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        cancelAiSwipe()
         active = false
         handler.removeCallbacksAndMessages(null)
         loginPopupDialog?.dismiss()
