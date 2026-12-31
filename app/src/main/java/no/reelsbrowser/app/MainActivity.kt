@@ -75,6 +75,7 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var progress: ProgressBar
     private lateinit var filterButton: TextView
+    private lateinit var aiButton: TextView
     private lateinit var authActions: LinearLayout
     private lateinit var facebookAction: TextView
     private lateinit var returnInstagramAction: TextView
@@ -89,6 +90,7 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var filterEnabled = true
+    private var aiEnabled = false
     private var hideMenus = true
     private var fullscreen = false
     private var active = false
@@ -99,9 +101,11 @@ class MainActivity : Activity() {
     private var scriptInstalled = false
     private var generation = 0
     private var total = 0L
+    private var aiTotal = 0L
     private var skips = 0L
     private var lastSession = ""
     private var lastCount = 0L
+    private var lastAICount = 0L
     private var lastSkips = 0L
     private var statisticsResetPending = false
     private var customVideo: View? = null
@@ -137,8 +141,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         preferences = getSharedPreferences(PREFS, MODE_PRIVATE)
         filterEnabled = preferences.getBoolean("filterEnabled", true)
+        aiEnabled = preferences.getBoolean("aiEnabled", false)
         hideMenus = preferences.getBoolean("hideMenus", true)
         total = preferences.getLong("total", 0)
+        aiTotal = preferences.getLong("aiTotal", 0)
         skips = preferences.getLong("skips", 0)
         authInProgress = savedInstanceState?.getBoolean("authInProgress", false) ?: false
         facebookFlow = savedInstanceState?.getBoolean("facebookFlow", false) ?: false
@@ -231,6 +237,13 @@ class MainActivity : Activity() {
         }
         counter = textLabel("0 annonser skjult", 13f, accent, true)
         statsRow.addView(counter, LinearLayout.LayoutParams(0, -2, 1f))
+        aiButton = action("KI av", "Slå KI-filteret av eller på") {
+            aiEnabled = !aiEnabled
+            preferences.edit().putBoolean("aiEnabled", aiEnabled).apply()
+            updateChrome()
+            syncFilter()
+        }
+        statsRow.addView(aiButton, LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(4) })
         val refresh = action("Oppdater", "Last inn denne siden på nytt") {
             if (rendererGone) recreate()
             else if (authActive()) {
@@ -584,7 +597,7 @@ class MainActivity : Activity() {
                  !(/^\/(?:reels|reel|feed)(?:\/|$)/i.test(location.pathname) || location.pathname === '/')) return null;
               ${install}
               if (!window.__reelsBrowserV1 || window.__reelsBrowserV1.version !== 1) return null;
-              window.__reelsBrowserV1.configure({enabled:${filterEnabled},hideMenus:${hideMenus}});
+              window.__reelsBrowserV1.configure({enabled:${filterEnabled},aiEnabled:${aiEnabled},hideMenus:${hideMenus}});
               return JSON.stringify(window.__reelsBrowserV1.report());
             })()
         """.trimIndent()
@@ -619,36 +632,48 @@ class MainActivity : Activity() {
         val session = report.optString("session")
         if (session.isBlank() || session.length > 128) return
         val count = report.optLong("count", -1)
+        val aiCount = report.optLong("aiCount", -1)
         val skipped = report.optLong("skipCount", -1)
-        if (count !in 0L..100_000L || skipped !in 0L..100_000L) return
+        if (count !in 0L..100_000L || aiCount !in 0L..100_000L || skipped !in 0L..100_000L) return
         if (lastSession != session) {
             lastSession = session
             lastCount = 0
+            lastAICount = 0
             lastSkips = 0
         }
         if (statisticsResetPending) {
             lastCount = count
+            lastAICount = aiCount
             lastSkips = skipped
             statisticsResetPending = false
             return
         }
         val delta = (count - lastCount).coerceAtLeast(0)
+        val aiDelta = (aiCount - lastAICount).coerceAtLeast(0)
         val skipDelta = (skipped - lastSkips).coerceAtLeast(0)
         lastCount = maxOf(lastCount, count)
+        lastAICount = maxOf(lastAICount, aiCount)
         lastSkips = maxOf(lastSkips, skipped)
-        if (delta > 0 || skipDelta > 0) {
+        if (delta > 0 || aiDelta > 0 || skipDelta > 0) {
             total = (total + delta).coerceAtMost(999_999_999L)
+            aiTotal = (aiTotal + aiDelta).coerceAtMost(999_999_999L)
             skips = (skips + skipDelta).coerceAtMost(999_999_999L)
-            preferences.edit().putLong("total", total).putLong("skips", skips).apply()
+            preferences.edit().putLong("total", total).putLong("aiTotal", aiTotal).putLong("skips", skips).apply()
             updateChrome()
         }
     }
 
     private fun updateChrome() {
         if (!::filterButton.isInitialized) return
-        counter.text = if (total == 1L) "1 annonse skjult" else "$total annonser skjult"
-        counter.setTextColor(if (filterEnabled) accent else muted)
-        filterButton.text = if (filterEnabled) "Filter på" else "Filter av"
+        counter.text = (if (total == 1L) "1 annonse skjult" else "$total annonser skjult") +
+            (if (aiEnabled || aiTotal > 0L) "\n$aiTotal KI-merkede skjult" else "")
+        counter.setTextColor(if (filterEnabled || aiEnabled) accent else muted)
+        aiButton.text = if (aiEnabled) "KI på" else "KI av"
+        aiButton.setTextColor(if (aiEnabled) chromeBackground else ink)
+        aiButton.background = rounded(if (aiEnabled) accent else raised, 12)
+        aiButton.contentDescription = if (aiEnabled) "KI-filter på. Trykk for å slå av." else "KI-filter av. Trykk for å slå på."
+        aiButton.visibility = if (authActive()) View.GONE else View.VISIBLE
+        filterButton.text = if (filterEnabled) "Annonser på" else "Annonser av"
         filterButton.setTextColor(if (filterEnabled) chromeBackground else ink)
         filterButton.background = rounded(if (filterEnabled) accent else raised, 12)
         filterButton.contentDescription = if (filterEnabled) "Annonsefilter på. Trykk for å slå av." else "Annonsefilter av. Trykk for å slå på."
@@ -913,6 +938,7 @@ class MainActivity : Activity() {
     private fun showSettings() {
         val body = vertical().apply { setPadding(dp(22), dp(12), dp(22), dp(4)) }
         body.addView(textLabel("$total annonser skjult", 20f, accent, true))
+        body.addView(textLabel("$aiTotal KI-merkede innlegg skjult", 16f, accent, true))
         body.addView(textLabel("$skips automatiske hopp forsøkt", 13f, muted).apply {
             setPadding(0, dp(4), 0, dp(10))
         })
@@ -928,6 +954,21 @@ class MainActivity : Activity() {
             }
         }
         body.addView(filterSwitch)
+        val aiSwitch = Switch(this).apply {
+            text = "Skjul KI-merket innhold"
+            isChecked = aiEnabled
+            minHeight = dp(56)
+            setOnCheckedChangeListener { _, checked ->
+                aiEnabled = checked
+                preferences.edit().putBoolean("aiEnabled", checked).apply()
+                updateChrome()
+                syncFilter()
+            }
+        }
+        body.addView(aiSwitch)
+        body.addView(textLabel("Skjuler Reels og innlegg med KI-merking, f.eks. «AI info» eller «Laget med KI». Kan også omfatte redigert innhold. Umerket KI kan ikke oppdages sikkert.", 13f, muted).apply {
+            setPadding(0, 0, 0, dp(10))
+        })
         val menuSwitch = Switch(this).apply {
             text = "Skjul distraherende nettmenyer"
             isChecked = hideMenus
@@ -954,11 +995,12 @@ class MainActivity : Activity() {
         }
         addSetting("Fortsett med Facebook") { showFacebookOptions() }
         addSetting("Innlogging og challenge") { showAuthenticationHelp() }
-        addSetting("Nullstill annonsestatistikk") {
+        addSetting("Nullstill filterstatistikk") {
             total = 0
+            aiTotal = 0
             skips = 0
             statisticsResetPending = ready
-            preferences.edit().putLong("total", 0).putLong("skips", 0).apply()
+            preferences.edit().putLong("total", 0).putLong("aiTotal", 0).putLong("skips", 0).apply()
             updateChrome()
             syncFilter()
         }
@@ -969,7 +1011,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Avbryt", null)
                 .setPositiveButton("Slett") { _, _ -> clearSession() }.show()
         }
-        body.addView(textLabel("Prototype 0.1.2 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
+        body.addView(textLabel("Prototype 0.1.3 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
             setPadding(0, dp(16), 0, 0)
         })
         dialog.show()

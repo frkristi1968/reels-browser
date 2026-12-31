@@ -169,6 +169,77 @@ async function run() {
       assert.equal((await report()).count,1);
       assert.equal(await has("ad1","rb-v1-reel-ad"),true);
     });
+    await test("KI-filter is opt-in by default and independent of ad filter", async () => {
+      const fixture = "<main>" + reel("ai1","Creator","<span>AI info</span>") +
+        reel("ad1","Brand","<span>Sponsored</span>") + reel("normal","Creator") + "</main>";
+      await load("/reels/", fixture);
+      assert.equal((await report()).aiCount,0);
+      assert.equal(await has("ai1","rb-v1-reel-ai"),false);
+      assert.equal(await has("ad1","rb-v1-reel-ad"),true);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({enabled:false,aiEnabled:true}));
+      assert.equal(await has("ai1","rb-v1-reel-ai"),true);
+      assert.equal(await has("ad1","rb-v1-reel-ad"),false);
+      assert.equal((await report()).aiCount,1);
+      assert.equal((await report()).count,1);
+    });
+    await test("AI-labelled Reels are skipped to the next organic Reel", async () => {
+      await load("/reels/", "<main id='scroller'>" +
+        reel("ai1","Creator","<span>Laget med KI</span>") +
+        reel("ai2","Creator","<button aria-label='AI info'></button>") +
+        reel("normal","Creator") + "</main>", {enabled:false,aiEnabled:true});
+      assert.equal((await report()).aiCount,2);
+      assert.equal((await report()).count,0);
+      assert.equal((await report()).skipCount,1);
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>1000);
+    });
+    await test("KI-labelled feed posts hidden and restored by the separate toggle", async () => {
+      await load("/", "<div class='feed'>" + feed("ai1","<button><span>KI-informasjon</span></button>") +
+        feed("normal","","AI info") + feed("unlabelled","<span>AI art creator</span>") + "</div>",
+        {enabled:false,aiEnabled:true});
+      assert.equal(await has("ai1","rb-v1-feed-ai"),true);
+      assert.equal(await has("normal","rb-v1-feed-ai"),false);
+      assert.equal(await has("unlabelled","rb-v1-feed-ai"),false);
+      assert.equal((await report()).aiCount,1);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:false}));
+      assert.equal(await has("ai1","rb-v1-feed-ai"),false);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:true}));
+      assert.equal(await has("ai1","rb-v1-feed-ai"),true);
+      assert.equal((await report()).aiCount,1);
+    });
+    await test("Dual-labelled posts remain hidden until both filters are off", async () => {
+      await load("/", "<div class='feed'>" + feed("both","<span>Sponsored</span><button>Made with AI</button>") +
+        "</div>", {enabled:true,aiEnabled:true});
+      assert.equal((await report()).hidden,1);
+      assert.equal((await report()).count,1);
+      assert.equal((await report()).aiCount,1);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({enabled:false}));
+      assert.equal(await has("both","rb-v1-feed-ad"),false);
+      assert.equal(await has("both","rb-v1-feed-ai"),true);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:false}));
+      assert.equal(await page.locator("#both").evaluate(e=>getComputedStyle(e).display),"block");
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({enabled:true}));
+      assert.equal(await has("both","rb-v1-feed-ad"),true);
+      assert.equal((await report()).count,1);
+    });
+    await test("AI discussion in a Reel caption is not classified as a disclosure", async () => {
+      await load("/reels/", "<main>" + reel("caption","Creator","","<span>AI info</span>") +
+        reel("discussion","Creator","<span>AI info about today's news</span>") +
+        "<article id='plain'><video></video><div><span>AI info</span></div></article></main>",
+        {enabled:false,aiEnabled:true});
+      assert.equal((await report()).aiCount,0);
+    });
+    await test("Dynamic KI label and auth overlay restore/resume safely", async () => {
+      await load("/", "<div class='feed'>" + feed("ai1","<button id='label'></button>") + "</div>", {aiEnabled:true});
+      await page.locator("#label").evaluate(e=>e.setAttribute("aria-label","AI info"));
+      await page.waitForFunction(()=>document.getElementById("ai1").classList.contains("rb-v1-feed-ai"));
+      await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend","<div role='dialog' id='challenge'><input autocomplete='one-time-code'></div>"));
+      await page.waitForFunction(()=>!document.getElementById("ai1").classList.contains("rb-v1-feed-ai"));
+      await page.locator("#challenge").evaluate(e=>e.remove());
+      await page.waitForFunction(()=>document.getElementById("ai1").classList.contains("rb-v1-feed-ai"));
+      await page.locator("#label").evaluate(e=>e.removeAttribute("aria-label"));
+      await page.waitForFunction(()=>!document.getElementById("ai1").classList.contains("rb-v1-feed-ai"));
+      assert.equal((await report()).aiCount,1);
+    });
     assert.deepEqual(errors, []);
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");
   } finally {

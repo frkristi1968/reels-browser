@@ -1,15 +1,15 @@
-# Testplan · 0.1.2
+# Testplan · 0.1.3
 
 ## Utført i dette utviklingsmiljøet
 
 - JavaScript-syntakskontroll med `node --check app/src/main/assets/reels_filter.js`: bestått.
-- Ti deterministiske enhetstester med en simulert DOM: bestått.
+- Tretten deterministiske enhetstester med en simulert DOM: bestått.
 - Manifest og Android-ressursenes XML: syntakskontroll ved pakking.
 - GitHub Actions-konfigurasjon: inkludert. Versjon 0.1.0 besto 16 Chromium-tester, 10 simulerte DOM-tester, kompilering og lint. Versjon 0.1.1 la til tre nettlesertester for autentiseringsdialoger og ti JVM-tester av navigasjonsreglene. 0.1.2 legger til fem JVM-tester av Facebook OAuth, avgrensede landingssider og domenevalidering.
 
 ## Ikke utført
 
-- Nitten Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
+- Tjuefem Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
 - Kotlin/Android-kompilering og Android lint: ikke utført; Gradle og Android SDK manglet lokalt.
 - APK-signering/installasjon, innlogging, persistering av cookies, live annonser, og fullskjerm på en Android-telefon: ikke testet.
 
@@ -47,3 +47,13 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 - Hvis Meta åpner et nytt vindu ved et trykk, kontroller at det har synlig domene, kan lukkes, at opprinnelig side beholdes og at filteret er pauset. Ukjente domener og sertifikatfeil skal avvises.
 - Gå ut og inn av appen under autentisering. Kontroller at eksisterende innloggingsside fortsatt vises, at cookies beholdes og at ingen passord eller koder leses av appen.
 - Kontroller at appen går tilbake til standard filter og strengere cookie-policy på Reels/feed, og at ingen Facebook-feed kan nås uten en pågående Facebook-innloggingsflyt.
+
+
+## Akseptansetest for KI-filteret
+
+- KI-filteret skal være av ved første oppstart. Aktiver med KI-knappen eller Meny, deaktiver og bekreft at innstillingen lagres.
+- KI-merkede Reels skal skjules og hopp forsøkes; merkede bildeinnlegg i feed skal skjules. KI-telleren skal øke, ikke annonsestatistikken med mindre kortet også er sponsormerket.
+- Kontroller at et kort med begge merker forblir skjult hvis bare ett av filtrene slås av.
+- Et innlegg som bare omtaler KI i bildetekst eller kommentar, skal ikke klassifiseres basert på dette.
+- Under login/challenge må begge filtrene pauses. Verifiser Facebook-innlogging som beskrevet over.
+- Kontroller separat at side-by-side-APK-en installeres uten å fjerne 0.1.2, og at de to appene ikke deler lagring eller økt.

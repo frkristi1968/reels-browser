@@ -1,4 +1,4 @@
-# Reels Browser · Android-prototype 0.1.2
+# Reels Browser · Android-prototype 0.1.3
 
 En uavhengig, norsk Android-nettleser for Instagram Reels. Den viser den offisielle mobilnettsiden i Android WebView, ikke en klone av Instagram-appen. Brukeren logger inn hos Instagram selv og beholder den personlige nettfeeden.
 
@@ -14,6 +14,7 @@ En uavhengig, norsk Android-nettleser for Instagram Reels. Den viser den offisie
 | Skjul menyer | Skjuler gjenkjente navigasjonsmenyer på Reels/feed; egen bryter i innstillinger. |
 | Fullskjerm | Skjuler appens topp- og bunnlinje samt systemlinjer; egen knapp for å avslutte. |
 | Statistikk | Teller skjulte annonser og automatiske hopp forsøkt. Lagres lokalt; kan nullstilles. |
+| KI-filter | Separat valg (av som standard) skjuler merkede KI-innlegg og KI-Reels, fører egen teller og forsøker å hoppe til neste Reel. |
 | Filter av/på | Bryter i toppfelt og innstillinger; skjulte innlegg blir synlige ved deaktivering. |
 | Innlogging | WebView lagrer Instagrams ordinære informasjonskapsler og DOM-lagring. Brukeren kan slette lokal nettøkt. |
 
@@ -24,7 +25,7 @@ Prosjektet inneholder `.github/workflows/build-android.yml`, en GitHub Actions-j
 1. Legg **innholdet i ReelsBrowser-mappen** i roten av en privat GitHub-repo, inkludert den skjulte `.github`-mappen.
 2. Push til `main` eller `master`, eller start **Build Reels Browser APK** manuelt under Actions.
 3. Workflow kjører syntetiske DOM-tester i Chromium, bygger Android med Gradle, utfører lint og verifiserer APK-signatur.
-4. Last ned artefaktet `ReelsBrowser-0.1.2-debug`. Inne i ZIP-filen ligger `ReelsBrowser-0.1.2-debug.apk` og SHA-256-kontrollsum.
+4. Last ned artefaktet `ReelsBrowser-0.1.3-debug`. ZIP-filen inneholder standard- og parallellinstallasjons-APK med SHA-256-kontrollsummer.
 5. Overfør selve .apk-filen til Android (f.eks. via Dropbox), åpne den og følg telefonens installasjonsdialog. Android kan kreve engangstillatelse til å installere apper fra den aktuelle filappen/nettleseren. Gi bare tillatelsen til en kjent, verifisert filkilde.
 
 Debug-APK er signert for testinstallasjon, ikke en produksjonsutgave til Google Play. En ny CI-jobb kan få en ny debug-nøkkel. Android krever samme signatur ved oppdateringer; derfor kan en senere debug-utgave kreve avinstallasjon, som også sletter den lokale Instagram-økten. For en langsiktig versjon bør en varig, beskyttet signeringsnøkkel konfigureres.
@@ -46,6 +47,12 @@ Debug-APK er signert for testinstallasjon, ikke en produksjonsutgave til Google 
 På Windows: `./bootstrap-gradle.ps1`, deretter `./gradlew.bat assembleDebug`.
 
 Eller kjør direkte `gradle assembleDebug`. APK fra lokal bygging: `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Nytt i 0.1.3: KI-filter
+
+Trykk **KI av** i toppraden for å slå på KI-filteret, eller bruk egen bryter under Meny. Innstillingen huskes lokalt. Den virker uavhengig av annonsefilteret på Reels og vanlig feed. Korte, eksakte KI-opplysninger (for eksempel «AI info», «Made with AI» og «Laget med KI») eller eksplisitt KI-metadata knyttet til et individuelt kort kan bli filtrert. Vanlige kommentarer/bildetekster om KI blir ikke forsøkt klassifisert. Filteret analyserer ikke bilder, lyd eller video, og kan derfor ikke sikkert fange umerket KI-innhold. KI-merking kan også omfatte innhold som er redigert med KI. Statistikk føres separat; et innlegg som er både annonse og KI-merket, kan telle i begge kategorier.
+
+Byggejobben produserer også **ReelsBrowser-0.1.3-KI-side-by-side-debug.apk**, med eget Android-applikasjons-ID og navn «Reels Browser KI». Denne kan installeres ved siden av 0.1.2, slik at den eksisterende appens lokale data beholdes. Den andre appen har en separat nettleserøkt og krever egen innlogging. Lokal parallellbygging: `gradle -PparallelInstall=true assembleDebug`.
 
 ## Bruk
 

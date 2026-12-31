@@ -132,4 +132,27 @@ check('Full-screen div fallback finds a Reel with one video',()=>{
   const a=post('1','Sponsored','','div'),b=post('2','','','div');
   const {api}=fixture('/reels/',[a,b]);assert(a.classes.has('rb-v1-reel-ad'));assert(!b.classes.has('rb-v1-reel-ad'));assert.equal(api.report().count,1);
 });
+check('KI filter is opt-in and works without ad filter',()=>{
+  const a=post('1','KI-informasjon'), b=post('2','Sponsored');
+  const {api}=fixture('/reels/',[a,b]);
+  assert.equal(api.report().aiCount,0);assert(!a.classes.has('rb-v1-reel-ai'));
+  api.configure({enabled:false,aiEnabled:true});
+  assert(a.classes.has('rb-v1-reel-ai'));assert(!b.classes.has('rb-v1-reel-ad'));
+  assert.equal(api.report().aiCount,1);
+});
+check('KI feed filter reversible, caption discussion ignored',()=>{
+  const a=post('1','AI info'),b=post('2','','AI info'),c=post('3','AI news');
+  const {api}=fixture('/',[a,b,c],{aiEnabled:true,enabled:false});
+  assert(a.classes.has('rb-v1-feed-ai'));assert(!b.classes.has('rb-v1-feed-ai'));assert(!c.classes.has('rb-v1-feed-ai'));
+  api.configure({aiEnabled:false});assert(!a.classes.has('rb-v1-feed-ai'));
+  api.configure({aiEnabled:true});assert(a.classes.has('rb-v1-feed-ai'));assert.equal(api.report().aiCount,1);
+});
+check('Dual-marked content is hidden by either active filter',()=>{
+  const a=post('1','Sponsored');a.querySelector('header').appendChild(marker('Made with AI'));
+  const {api}=fixture('/',[a],{aiEnabled:true});
+  assert.equal(api.report().count,1);assert.equal(api.report().aiCount,1);assert.equal(api.report().hidden,1);
+  api.configure({enabled:false});assert(!a.classes.has('rb-v1-feed-ad'));assert(a.classes.has('rb-v1-feed-ai'));
+  api.configure({aiEnabled:false});assert(!a.classes.has('rb-v1-feed-ai'));
+  api.configure({enabled:true});assert(a.classes.has('rb-v1-feed-ad'));
+});
 console.log(n+' mocked DOM checks passed.');

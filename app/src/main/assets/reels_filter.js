@@ -9,20 +9,35 @@
     "gesponsert", "sponsorisé", "patrocinado", "sponsrad",
     "sponsoreret", "sponsoroitu", "sponsorizzato", "gesponsord"
   ]);
+  // Exact disclosure phrases only: not generic hashtags, creator names or
+  // discussion of AI. Meta may label AI-generated OR AI-assisted media.
+  const AI_LABELS = new Set([
+    "ai info", "ai-info", "ai information", "made with ai",
+    "created with ai", "generated with ai", "imagined with ai",
+    "ai-generated", "ai generated", "ki-info", "ki info", "ki-informasjon",
+    "informasjon om ki", "laget med ki", "generert med ki", "ki-generert",
+    "ki generert", "laget med kunstig intelligens", "generert med kunstig intelligens",
+    "laget med ai", "ai-generert", "ai-informasjon", "ai-information",
+    "ki-information", "skapat med ai", "gjort med ai", "lavet med ai",
+    "mit ki erstellt", "créé avec l’ia", "créé avec l'ia", "creado con ia"
+  ]);
   const ROOT_SELECTOR = 'article,[role="article"],[data-testid="reel-card"],[data-testid="feed-post"]';
   const EXCLUDED = '[data-testid*="caption" i],[data-testid*="comment" i],[aria-label="Comments"],[role="dialog"],textarea,input,[contenteditable="true"]';
-  const MARKERS = 'span,a,button,div,[aria-label],[data-sponsored],[data-ad]';
+  const MARKERS = 'span,a,button,div,[aria-label],[data-sponsored],[data-ad],[data-ai-generated]';
   const STYLE_ID = "rb_local_filter_style_v1";
   const CLASS_REEL = "rb-v1-reel-ad";
   const CLASS_FEED = "rb-v1-feed-ad";
+  const CLASS_AI_REEL = "rb-v1-reel-ai";
+  const CLASS_AI_FEED = "rb-v1-feed-ai";
   const CLASS_NAV = "rb-v1-distraction";
   const session = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
   const counted = new Set();
+  const aiCounted = new Set();
   const serial = new WeakMap();
   const attempts = new WeakMap();
   const feedMedia = new WeakMap();
-  let serialCounter = 0, count = 0, skipCount = 0;
-  let enabled = true, hideMenus = true, scheduled = 0;
+  let serialCounter = 0, count = 0, aiCount = 0, skipCount = 0;
+  let enabled = true, aiEnabled = false, hideMenus = true, scheduled = 0;
   let route = "", activeRoots = new Set(), navRoots = new Set();
   let lastScroll = 0;
   let observer = null;
@@ -54,8 +69,8 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent =
-      "." + CLASS_REEL + "{visibility:hidden!important;pointer-events:none!important;}" +
-      "." + CLASS_FEED + "{display:none!important;}" +
+      "." + CLASS_REEL + ",." + CLASS_AI_REEL + "{visibility:hidden!important;pointer-events:none!important;}" +
+      "." + CLASS_FEED + ",." + CLASS_AI_FEED + "{display:none!important;}" +
       "." + CLASS_NAV + "{display:none!important;}";
     (document.head || document.documentElement).appendChild(style);
   }
@@ -71,6 +86,23 @@
       matched = text.length < 40 && AD_LABELS.has(normalized(text));
     }
     return matched && !el.closest(EXCLUDED);
+  }
+  function aiFlag(el) {
+    return /^(true|1)$/i.test(el.getAttribute("data-ai-generated") || "");
+  }
+  function aiLabel(el) {
+    if (el.closest(EXCLUDED)) return false;
+    if (aiFlag(el) || AI_LABELS.has(normalized(el.getAttribute("aria-label")))) return true;
+    // Some disclosure buttons use nested text and icons.
+    const text = el.textContent || "";
+    return text.length < 80 &&
+      (el.childElementCount === 0 || el.matches('button,[role="button"]')) &&
+      AI_LABELS.has(normalized(text));
+  }
+  function aiMetadata(marker) {
+    if (aiFlag(marker) || AI_LABELS.has(normalized(marker.getAttribute("aria-label")))) return true;
+    const button = marker.closest('button,[role="button"]');
+    return !!button && aiLabel(button);
   }
   function videoCount(root) {
     return root.querySelectorAll("video").length;
@@ -91,11 +123,13 @@
     }
     return null;
   }
-  function rootFor(marker, kind) {
-    if (kind === "reels") return reelRoot(marker);
-    const root = marker.closest(ROOT_SELECTOR);
+  function rootFor(marker, kind, reason) {
+    const root = kind === "reels" ? reelRoot(marker) : marker.closest(ROOT_SELECTOR);
     if (!root) return null;
-    if (hasExplicitFlag(marker) || marker.closest("header")) return root;
+    // Preserve the established ad-Reel heuristic; use a more conservative
+    // structure test for AI labels so a caption about AI is not enough.
+    if (kind === "reels" && reason === "ad") return root;
+    if (marker.closest("header") || (reason === "ad" ? hasExplicitFlag(marker) : aiMetadata(marker))) return root;
     // In the normal feed, only accept a label before the post's first media.
     // Captions/comments after the media are not ad labels.
     const media = root.querySelector("video,img,canvas");
@@ -109,7 +143,7 @@
     if (meaningfulMedia) feedMedia.set(root, meaningfulMedia);
     if (meaningfulMedia && (marker.compareDocumentPosition(meaningfulMedia) & Node.DOCUMENT_POSITION_FOLLOWING)) return root;
     // Some layouts expose the ad label via accessibility metadata.
-    if (AD_LABELS.has(normalized(marker.getAttribute("aria-label")))) return root;
+    if (reason === "ad" && AD_LABELS.has(normalized(marker.getAttribute("aria-label")))) return root;
     return null;
   }
   function rootKey(root) {
@@ -128,7 +162,7 @@
     return "element:" + serial.get(root);
   }
   function clearAd(root) {
-    root.classList.remove(CLASS_REEL, CLASS_FEED);
+    root.classList.remove(CLASS_REEL, CLASS_FEED, CLASS_AI_REEL, CLASS_AI_FEED);
     attempts.delete(root);
   }
   function pause(root) {
@@ -136,14 +170,20 @@
       try { if (!video.paused) video.pause(); } catch (_) {}
     }
   }
-  function mark(root, kind) {
+  function mark(root, kind, reasons) {
     const key = rootKey(root);
-    if (!counted.has(key)) {
+    if (reasons.ad && !counted.has(key)) {
       counted.add(key);
       count++;
     }
-    root.classList.toggle(CLASS_REEL, kind === "reels");
-    root.classList.toggle(CLASS_FEED, kind === "feed");
+    if (reasons.ai && !aiCounted.has(key)) {
+      aiCounted.add(key);
+      aiCount++;
+    }
+    root.classList.toggle(CLASS_REEL, kind === "reels" && reasons.ad);
+    root.classList.toggle(CLASS_FEED, kind === "feed" && reasons.ad);
+    root.classList.toggle(CLASS_AI_REEL, kind === "reels" && reasons.ai);
+    root.classList.toggle(CLASS_AI_FEED, kind === "feed" && reasons.ai);
     pause(root);
   }
   function visibleReel(root) {
@@ -224,21 +264,26 @@
     ensureStyle();
     const kind = mode();
     updateNav(kind);
-    const next = new Set();
-    if (enabled && kind !== "other") {
-      // Scan exact labels using the live DOM. This is a fallback heuristic,
-      // not a claim to detect every ad or match Instagram's private API.
+    const next = new Map();
+    if ((enabled || aiEnabled) && kind !== "other") {
+      // A post can match both filters; turning one off must not restore it
+      // while the other still applies. Counters track each reason separately.
       for (const marker of document.querySelectorAll(MARKERS)) {
-        if (!label(marker)) continue;
-        const root = rootFor(marker, kind);
-        if (root) next.add(root);
+        for (const reason of ["ad", "ai"]) {
+          if (reason === "ad" ? (!enabled || !label(marker)) : (!aiEnabled || !aiLabel(marker))) continue;
+          const root = rootFor(marker, kind, reason);
+          if (!root) continue;
+          const reasons = next.get(root) || { ad: false, ai: false };
+          reasons[reason] = true;
+          next.set(root, reasons);
+        }
       }
     }
     for (const root of activeRoots) if (!next.has(root)) clearAd(root);
-    for (const root of next) mark(root, kind);
-    activeRoots = next;
-    if (enabled && kind === "reels") {
-      const current = [...next].find(visibleReel);
+    for (const [root, reasons] of next) mark(root, kind, reasons);
+    activeRoots = new Set(next.keys());
+    if ((enabled || aiEnabled) && kind === "reels") {
+      const current = [...activeRoots].find(visibleReel);
       if (current) skip(current);
     }
   }
@@ -251,34 +296,32 @@
   }
   function configure(options) {
     if (!options) return;
-    const newEnabled = options.enabled !== false;
-    const newMenus = options.hideMenus !== false;
-    if (newEnabled !== enabled || newMenus !== hideMenus) {
+    const newEnabled = typeof options.enabled === "boolean" ? options.enabled : enabled;
+    const newAI = typeof options.aiEnabled === "boolean" ? options.aiEnabled : aiEnabled;
+    const newMenus = typeof options.hideMenus === "boolean" ? options.hideMenus : hideMenus;
+    if (newEnabled !== enabled || newAI !== aiEnabled || newMenus !== hideMenus) {
       enabled = newEnabled;
+      aiEnabled = newAI;
       hideMenus = newMenus;
-      if (!enabled) {
-        for (const root of activeRoots) clearAd(root);
-        activeRoots.clear();
-      }
       scan();
     }
   }
   function report() {
-    return { version: 1, session, count, skipCount, mode: mode(), authVisible: authVisible(), active: enabled, hidden: activeRoots.size };
+    return { version: 1, session, count, aiCount, skipCount, mode: mode(), authVisible: authVisible(), active: enabled, aiActive: aiEnabled, hidden: activeRoots.size };
   }
   function start() {
     if (observer) return;
     observer = new MutationObserver(schedule);
     observer.observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ["aria-label", "data-ad", "data-sponsored", "src", "href", "type", "autocomplete", "name", "hidden"]
+      attributeFilter: ["aria-label", "data-ad", "data-sponsored", "data-ai-generated", "src", "href", "type", "autocomplete", "name", "hidden"]
     });
     window.addEventListener("scroll", schedule, { passive: true, capture: true });
     window.addEventListener("popstate", schedule);
     // Stop an automatically restarted hidden video.
     document.addEventListener("play", event => {
-      if (enabled && event.target instanceof HTMLVideoElement &&
-          event.target.closest("." + CLASS_REEL + ",." + CLASS_FEED)) {
+      if ((enabled || aiEnabled) && event.target instanceof HTMLVideoElement &&
+          event.target.closest("." + CLASS_REEL + ",." + CLASS_FEED + ",." + CLASS_AI_REEL + ",." + CLASS_AI_FEED)) {
         try { event.target.pause(); } catch (_) {}
       }
     }, true);
