@@ -1,0 +1,11 @@
+{
+  "name": "reels-browser-dom-tests",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "test": "node filter.test.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.51.1"
+  }
+}
