@@ -1,11 +1,11 @@
-# Testplan · 0.1.1
+# Testplan · 0.1.2
 
 ## Utført i dette utviklingsmiljøet
 
 - JavaScript-syntakskontroll med `node --check app/src/main/assets/reels_filter.js`: bestått.
 - Ti deterministiske enhetstester med en simulert DOM: bestått.
 - Manifest og Android-ressursenes XML: syntakskontroll ved pakking.
-- GitHub Actions-konfigurasjon: inkludert. Versjon 0.1.0 besto 16 Chromium-tester, 10 simulerte DOM-tester, kompilering og lint. Versjon 0.1.1 legger til tre nettlesertester for autentiseringsdialoger og ti JVM-tester av navigasjonsreglene.
+- GitHub Actions-konfigurasjon: inkludert. Versjon 0.1.0 besto 16 Chromium-tester, 10 simulerte DOM-tester, kompilering og lint. Versjon 0.1.1 la til tre nettlesertester for autentiseringsdialoger og ti JVM-tester av navigasjonsreglene. 0.1.2 legger til fem JVM-tester av Facebook OAuth, avgrensede landingssider og domenevalidering.
 
 ## Ikke utført
 
@@ -38,3 +38,12 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 9. Lukk appen, åpne igjen, og kontroller lokal statistikk og innlogging.
 10. Nullstill statistikk, og test deretter slettefunksjonen for lokal login.
 11. Kontroller at eksterne lenker krever bekreftelse og at appen håndterer nettfeil uten krasj.
+
+
+## Ekstra manuell akseptansetest for Facebook
+
+- Velg Fortsett med Facebook på innloggingssiden. Kontroller at Instagrams egen Facebook-knapp kan følges hvis den vises.
+- Prøv Logg inn på Facebook først. Kontroller synlig offisielt domene, fullfør eventuell challenge og trykk Til Instagram. Bekreft at Meta kan tilby den koblede profilen hvis konto og Meta støtter det.
+- Hvis Meta åpner et nytt vindu ved et trykk, kontroller at det har synlig domene, kan lukkes, at opprinnelig side beholdes og at filteret er pauset. Ukjente domener og sertifikatfeil skal avvises.
+- Gå ut og inn av appen under autentisering. Kontroller at eksisterende innloggingsside fortsatt vises, at cookies beholdes og at ingen passord eller koder leses av appen.
+- Kontroller at appen går tilbake til standard filter og strengere cookie-policy på Reels/feed, og at ingen Facebook-feed kan nås uten en pågående Facebook-innloggingsflyt.

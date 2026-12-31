@@ -2,6 +2,7 @@ package no.reelsbrowser.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
@@ -15,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -51,6 +53,7 @@ class MainActivity : Activity() {
         private const val REELS = "https://www.instagram.com/reels/"
         private const val FEED = "https://www.instagram.com/"
         private const val SIGN_IN = "https://www.instagram.com/accounts/login/?next=%2Freels%2F"
+        private const val FACEBOOK_LOGIN = "https://m.facebook.com/login.php"
         private const val ACCOUNT_CENTER = "https://accountscenter.instagram.com/"
         private const val PREFS = "reels_browser_v1"
         private const val POLL_INTERVAL = 800L
@@ -72,6 +75,9 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var progress: ProgressBar
     private lateinit var filterButton: TextView
+    private lateinit var authActions: LinearLayout
+    private lateinit var facebookAction: TextView
+    private lateinit var returnInstagramAction: TextView
     private lateinit var reelsButton: TextView
     private lateinit var feedButton: TextView
     private lateinit var counter: TextView
@@ -105,9 +111,19 @@ class MainActivity : Activity() {
     private var authOverlayVisible = false
     private var authCookiePolicy = false
     private var navigationUrl: String? = null
+    private var facebookFlow = false
+    private var loginPopup: WebView? = null
+    private var loginPopupDialog: Dialog? = null
+
+    private fun recognizeFacebook(url: String?) {
+        if (AuthNavigationPolicy.facebookAuthentication(url)) facebookFlow = true
+    }
+
+    private fun allowedPage(url: String?) = AuthNavigationPolicy.allowed(url, facebookFlow)
+    private fun authenticationPage(url: String?) = AuthNavigationPolicy.authentication(url, facebookFlow)
 
     private fun authActive(): Boolean = authInProgress || authOverlayVisible ||
-        AuthNavigationPolicy.authentication(navigationUrl)
+        loginPopup != null || authenticationPage(navigationUrl)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -125,6 +141,7 @@ class MainActivity : Activity() {
         total = preferences.getLong("total", 0)
         skips = preferences.getLong("skips", 0)
         authInProgress = savedInstanceState?.getBoolean("authInProgress", false) ?: false
+        facebookFlow = savedInstanceState?.getBoolean("facebookFlow", false) ?: false
         filterSource = assets.open("reels_filter.js").bufferedReader().use { it.readText() }
         buildUi()
         configureWebView()
@@ -226,6 +243,19 @@ class MainActivity : Activity() {
         }.apply { minHeight = dp(48) }
         statsRow.addView(refresh, LinearLayout.LayoutParams(-2, dp(48)))
         header.addView(statsRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        authActions = horizontal().apply { visibility = View.GONE }
+        facebookAction = action("Fortsett med Facebook") { showFacebookOptions() }.apply {
+            setTextColor(accent)
+        }
+        authActions.addView(facebookAction, LinearLayout.LayoutParams(0, dp(48), 1f))
+        returnInstagramAction = action("Til Instagram") { returnToInstagram() }.apply {
+            setTextColor(accent)
+            visibility = View.GONE
+        }
+        authActions.addView(returnInstagramAction, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+            marginStart = dp(6)
+        })
+        header.addView(authActions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         column.addView(header, LinearLayout.LayoutParams(-1, -2))
 
         browserFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -328,6 +358,11 @@ class MainActivity : Activity() {
                 progress.visibility = if (newProgress < 100 && !pageFailed) View.VISIBLE else View.GONE
             }
 
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                if (!isUserGesture || !authActive() || loginPopup != null) return false
+                return showAuthenticationPopup(resultMsg)
+            }
+
             override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
                 if (customVideo != null) {
                     callback.onCustomViewHidden()
@@ -348,8 +383,9 @@ class MainActivity : Activity() {
                 if (!request.isForMainFrame) return false
                 val uri = request.url
                 val destination = uri.toString()
-                if (AuthNavigationPolicy.allowed(destination)) {
-                    if (AuthNavigationPolicy.authentication(destination)) {
+                recognizeFacebook(destination)
+                if (allowedPage(destination)) {
+                    if (authenticationPage(destination)) {
                         authInProgress = true
                         applyAuthenticationCookiePolicy()
                     }
@@ -373,10 +409,11 @@ class MainActivity : Activity() {
                 pageFailed = false
                 authOverlayVisible = false
                 navigationUrl = url
+                recognizeFacebook(url)
                 errorView.visibility = View.GONE
                 // shouldOverrideUrlLoading is not called for every form POST.
                 // Stop unapproved top-level loads as soon as WebView reports them.
-                if (url != "about:blank" && !AuthNavigationPolicy.allowed(url)) {
+                if (url != "about:blank" && !allowedPage(url)) {
                     view.stopLoading()
                     showError("Videresendingen gikk utenfor de godkjente HTTPS-sidene til Instagram og Meta.")
                     return
@@ -386,7 +423,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
-                ready = !pageFailed && AuthNavigationPolicy.allowed(url)
+                ready = !pageFailed && allowedPage(url)
                 navigationUrl = url
                 updateAuthenticationState(url, finished = false)
                 syncFilter()
@@ -394,7 +431,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                ready = !pageFailed && AuthNavigationPolicy.allowed(url)
+                ready = !pageFailed && allowedPage(url)
                 navigationUrl = url
                 if (ready) updateAuthenticationState(url, finished = true)
                 CookieManager.getInstance().flush()
@@ -404,7 +441,7 @@ class MainActivity : Activity() {
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 navigationUrl = url
-                if (AuthNavigationPolicy.allowed(url)) {
+                if (allowedPage(url)) {
                     updateAuthenticationState(url, finished = ready && !pageFailed)
                     syncFilter()
                 }
@@ -443,17 +480,20 @@ class MainActivity : Activity() {
         val allow = authActive()
         if (allow != authCookiePolicy) {
             CookieManager.getInstance().setAcceptThirdPartyCookies(web, allow)
+            web.settings.setSupportMultipleWindows(allow)
             authCookiePolicy = allow
         }
     }
 
     private fun updateAuthenticationState(url: String?, finished: Boolean) {
-        if (AuthNavigationPolicy.authentication(url)) {
+        recognizeFacebook(url)
+        if (authenticationPage(url)) {
             authInProgress = true
             authOverlayVisible = false
             if (fullscreen && customVideo == null) setFullscreen(false)
-        } else if (finished && AuthNavigationPolicy.allowed(url)) {
+        } else if (finished && allowedPage(url) && loginPopup == null) {
             authInProgress = false
+            facebookFlow = false
             if (!AuthNavigationPolicy.filterAllowed(url)) authOverlayVisible = false
         }
         applyAuthenticationCookiePolicy()
@@ -461,6 +501,7 @@ class MainActivity : Activity() {
 
     private fun startAuthentication() {
         if (rendererGone) { recreate(); return }
+        facebookFlow = false
         authInProgress = true
         authOverlayVisible = false
         preferences.edit().putBoolean("hasOpenedLogin", true).apply()
@@ -479,6 +520,7 @@ class MainActivity : Activity() {
             .setMessage("Fullfør først Instagrams forespørsel om kode eller godkjenning. Hvis du allerede er godkjent, kan du fortsette til innholdet.")
             .setNegativeButton("Behold sikkerhetssiden", null)
             .setPositiveButton("Fortsett") { _, _ ->
+                facebookFlow = false
                 authInProgress = false
                 authOverlayVisible = false
                 navigate(url)
@@ -505,7 +547,8 @@ class MainActivity : Activity() {
             recreate()
             return
         }
-        if (!AuthNavigationPolicy.allowed(url)) return
+        recognizeFacebook(url)
+        if (!allowedPage(url)) return
         navigationUrl = url
         updateAuthenticationState(url, finished = false)
         if (url == REELS || url == FEED) {
@@ -527,7 +570,7 @@ class MainActivity : Activity() {
 
     private fun syncFilter() {
         // Do not inject or read any DOM data on dedicated authentication pages.
-        if (!active || !ready || polling || rendererGone || authInProgress || !AuthNavigationPolicy.filterAllowed(web.url)) return
+        if (!active || !ready || polling || rendererGone || authInProgress || loginPopup != null || !AuthNavigationPolicy.filterAllowed(web.url)) return
         polling = true
         val epoch = generation
         val install = if (scriptInstalled) "" else filterSource
@@ -548,7 +591,7 @@ class MainActivity : Activity() {
         try {
             web.evaluateJavascript(js) { raw ->
                 polling = false
-                if (generation != epoch || rendererGone || isFinishing || !AuthNavigationPolicy.filterAllowed(web.url)) return@evaluateJavascript
+                if (generation != epoch || rendererGone || isFinishing || authInProgress || loginPopup != null || !AuthNavigationPolicy.filterAllowed(web.url)) return@evaluateJavascript
                 val report = runCatching {
                     val decoded = JSONTokener(raw ?: "null").nextValue()
                     if (decoded is String && decoded.length <= 1024) JSONObject(decoded) else null
@@ -615,8 +658,13 @@ class MainActivity : Activity() {
         val filterRoute = AuthNavigationPolicy.filterAllowed(url)
         val isReels = filterRoute && (path.startsWith("/reels") || path.startsWith("/reel/"))
         val isFeed = filterRoute && (path == "/" || path.startsWith("/feed"))
+        authActions.visibility = if (authActive()) View.VISIBLE else View.GONE
+        returnInstagramAction.visibility = if (authActive() && facebookFlow) View.VISIBLE else View.GONE
+        facebookAction.visibility = if (facebookFlow && AuthNavigationPolicy.facebookPage(url)) View.GONE else View.VISIBLE
         if (authActive()) {
-            counter.text = "Innlogging • filter pauset"
+            counter.text = if (AuthNavigationPolicy.facebookReturn(url, facebookFlow)) "Facebook · gå til Instagram"
+                else if (facebookFlow) "Facebook-innlogging · filter pauset"
+                else "Innlogging · filter pauset"
             counter.setTextColor(muted)
             filterButton.text = "Hjelp"
             filterButton.setTextColor(chromeBackground)
@@ -635,6 +683,175 @@ class MainActivity : Activity() {
             isFeed -> "instagram.com / feed"
             host.isNotEmpty() -> host
             else -> "instagram.com"
+        }
+    }
+
+    private fun showFacebookOptions() {
+        if (rendererGone) { recreate(); return }
+        val body = vertical().apply { setPadding(dp(22), dp(10), dp(22), dp(10)) }
+        body.addView(textLabel("Bruk Facebook-profilen som er koblet til Instagram. Meta avgjør om automatisk innlogging er tilgjengelig.", 14f, ink))
+        body.addView(textLabel("Appen kan ikke hente innloggingen fra den installerte Facebook-appen, men kan huske Facebook-økten i sin egen nettleser.", 13f, muted).apply {
+            setPadding(0, dp(10), 0, dp(10))
+        })
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Fortsett med Facebook")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Avbryt", null)
+            .create()
+        body.addView(action("1. Bruk Instagrams Facebook-innlogging") {
+            dialog.dismiss()
+            beginFacebookFlow(false)
+        }, LinearLayout.LayoutParams(-1, -2))
+        body.addView(textLabel("Velg «Logg inn med Facebook» på den offisielle Instagram-siden hvis Meta viser den.", 13f, muted).apply {
+            setPadding(0, dp(6), 0, dp(12))
+        })
+        body.addView(action("2. Logg inn på Facebook først") {
+            dialog.dismiss()
+            beginFacebookFlow(true)
+        }, LinearLayout.LayoutParams(-1, -2))
+        body.addView(textLabel("Logg inn på facebook.com her i appen. Når du er ferdig, trykk «Til Instagram» for å prøve den tilkoblede profilen.", 13f, muted).apply {
+            setPadding(0, dp(6), 0, dp(6))
+        })
+        dialog.show()
+    }
+
+    private fun beginFacebookFlow(facebookFirst: Boolean) {
+        fun start() {
+            facebookFlow = true
+            authInProgress = true
+            authOverlayVisible = false
+            preferences.edit().putBoolean("hasOpenedLogin", true).apply()
+            applyAuthenticationCookiePolicy()
+            if (fullscreen) setFullscreen(false)
+            if (facebookFirst) navigate(FACEBOOK_LOGIN) else navigate(SIGN_IN)
+            updateChrome()
+        }
+        // A deliberate switch of method may replace a still-active challenge.
+        val url = navigationUrl ?: web.url
+        if (authActive() && authenticationPage(url) && url != SIGN_IN &&
+            !AuthNavigationPolicy.facebookReturn(url, facebookFlow)) {
+            AlertDialog.Builder(this).setTitle("Bytte innloggingsmetode?")
+                .setMessage("En pågående sikkerhetskontroll kan bli avbrutt. Nettleserens informasjonskapsler beholdes.")
+                .setNegativeButton("Behold siden", null)
+                .setPositiveButton("Fortsett") { _, _ -> start() }.show()
+        } else start()
+    }
+
+    private fun returnToInstagram() {
+        if (rendererGone) return
+        fun go() {
+            CookieManager.getInstance().flush()
+            authInProgress = true
+            facebookFlow = true
+            applyAuthenticationCookiePolicy()
+            navigate(SIGN_IN)
+            updateChrome()
+        }
+        val url = navigationUrl ?: web.url
+        if (authenticationPage(url) && !AuthNavigationPolicy.facebookReturn(url, facebookFlow) && url != SIGN_IN) {
+            AlertDialog.Builder(this).setTitle("Til Instagram?")
+                .setMessage("Fullfør eventuelle koder eller sikkerhetskontroller først. Nettleserens Facebook-økt beholdes.")
+                .setNegativeButton("Behold siden", null)
+                .setPositiveButton("Til Instagram") { _, _ -> go() }.show()
+        } else go()
+    }
+
+    @Suppress("SetJavaScriptEnabled")
+    private fun showAuthenticationPopup(resultMsg: Message): Boolean {
+        val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+        val dialog = Dialog(this)
+        val layout = vertical().apply { setBackgroundColor(chromeBackground) }
+        val toolbar = horizontal().apply { setPadding(dp(10), dp(4), dp(6), dp(4)) }
+        val domain = textLabel("Åpner sikker innlogging …", 14f, ink, true)
+        toolbar.addView(domain, LinearLayout.LayoutParams(0, -2, 1f))
+        toolbar.addView(action("Lukk") { dialog.dismiss() })
+        layout.addView(toolbar, LinearLayout.LayoutParams(-1, -2))
+        val popup = WebView(this)
+        layout.addView(popup, LinearLayout.LayoutParams(-1, 0, 1f))
+        popup.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            safeBrowsingEnabled = true
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
+        loginPopup = popup
+        loginPopupDialog = dialog
+        authInProgress = true
+        applyAuthenticationCookiePolicy()
+        updateChrome()
+        fun blocked() {
+            popup.stopLoading()
+            Toast.makeText(this, "En ukjent innloggingsside ble blokkert.", Toast.LENGTH_LONG).show()
+            dialog.dismiss()
+        }
+        popup.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!request.isForMainFrame) return false
+                val url = request.url.toString()
+                recognizeFacebook(url)
+                if (allowedPage(url)) return false
+                blocked()
+                return true
+            }
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                if (url == "about:blank") return
+                recognizeFacebook(url)
+                if (!allowedPage(url)) { blocked(); return }
+                domain.text = AuthNavigationPolicy.displayHost(url)
+            }
+            override fun onPageFinished(view: WebView, url: String?) {
+                CookieManager.getInstance().flush()
+            }
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                handler.cancel()
+                blocked()
+            }
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                dialog.dismiss()
+                return true
+            }
+        }
+        popup.webChromeClient = object : WebChromeClient() {
+            override fun onCloseWindow(window: WebView) { dialog.dismiss() }
+        }
+        dialog.setContentView(layout)
+        dialog.setOnDismissListener {
+            loginPopup = null
+            loginPopupDialog = null
+            (popup.parent as? ViewGroup)?.removeView(popup)
+            popup.destroy()
+            CookieManager.getInstance().flush()
+            if (!isFinishing && !isDestroyed && !rendererGone) {
+                // The original page remains intact for the provider's opener callback.
+                updateAuthenticationState(navigationUrl ?: web.url, finished = ready && !pageFailed)
+                updateChrome()
+            }
+        }
+        dialog.show()
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        transport.webView = popup
+        resultMsg.sendToTarget()
+        return true
+    }
+
+    private fun openOfficialFacebook() {
+        val intent = packageManager.getLaunchIntentForPackage("com.facebook.katana")
+        if (intent == null) {
+            Toast.makeText(this, "Åpne Facebook manuelt for å godkjenne en eventuell forespørsel, og gå tilbake hit.", Toast.LENGTH_LONG).show()
+            return
+        }
+        try { startActivity(intent) }
+        catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Facebook-appen kunne ikke åpnes.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -669,6 +886,8 @@ class MainActivity : Activity() {
             body.addView(action(title) { dialog.dismiss(); click() },
                 LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         }
+        addChoice("Fortsett med Facebook") { showFacebookOptions() }
+        addChoice("Åpne offisiell Facebook-app (godkjenning)") { openOfficialFacebook() }
         addChoice("Åpne offisiell Instagram-app") { openOfficialInstagram() }
         addChoice("Start ny Instagram-innlogging") {
             if (authActive()) {
@@ -733,6 +952,7 @@ class MainActivity : Activity() {
             body.addView(action(title) { dialog.dismiss(); click() },
                 LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         }
+        addSetting("Fortsett med Facebook") { showFacebookOptions() }
         addSetting("Innlogging og challenge") { showAuthenticationHelp() }
         addSetting("Nullstill annonsestatistikk") {
             total = 0
@@ -749,7 +969,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Avbryt", null)
                 .setPositiveButton("Slett") { _, _ -> clearSession() }.show()
         }
-        body.addView(textLabel("Prototype 0.1.1 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
+        body.addView(textLabel("Prototype 0.1.2 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
             setPadding(0, dp(16), 0, 0)
         })
         dialog.show()
@@ -817,6 +1037,7 @@ class MainActivity : Activity() {
         super.onResume()
         active = true
         if (!rendererGone) web.onResume()
+        loginPopup?.onResume()
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
@@ -826,6 +1047,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(tick)
         CookieManager.getInstance().flush()
         if (!rendererGone) web.onPause()
+        loginPopup?.onPause()
         super.onPause()
     }
 
@@ -838,11 +1060,13 @@ class MainActivity : Activity() {
         }
         outState.putBoolean("fullscreen", fullscreen)
         outState.putBoolean("authInProgress", authActive())
+        outState.putBoolean("facebookFlow", facebookFlow)
     }
 
     override fun onDestroy() {
         active = false
         handler.removeCallbacksAndMessages(null)
+        loginPopupDialog?.dismiss()
         hideCustomVideo()
         if (!rendererGone) {
             web.stopLoading()

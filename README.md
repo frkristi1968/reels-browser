@@ -1,4 +1,4 @@
-# Reels Browser · Android-prototype 0.1.1
+# Reels Browser · Android-prototype 0.1.2
 
 En uavhengig, norsk Android-nettleser for Instagram Reels. Den viser den offisielle mobilnettsiden i Android WebView, ikke en klone av Instagram-appen. Brukeren logger inn hos Instagram selv og beholder den personlige nettfeeden.
 
@@ -24,7 +24,7 @@ Prosjektet inneholder `.github/workflows/build-android.yml`, en GitHub Actions-j
 1. Legg **innholdet i ReelsBrowser-mappen** i roten av en privat GitHub-repo, inkludert den skjulte `.github`-mappen.
 2. Push til `main` eller `master`, eller start **Build Reels Browser APK** manuelt under Actions.
 3. Workflow kjører syntetiske DOM-tester i Chromium, bygger Android med Gradle, utfører lint og verifiserer APK-signatur.
-4. Last ned artefaktet `ReelsBrowser-0.1.1-debug`. Inne i ZIP-filen ligger `ReelsBrowser-0.1.1-debug.apk` og SHA-256-kontrollsum.
+4. Last ned artefaktet `ReelsBrowser-0.1.2-debug`. Inne i ZIP-filen ligger `ReelsBrowser-0.1.2-debug.apk` og SHA-256-kontrollsum.
 5. Overfør selve .apk-filen til Android (f.eks. via Dropbox), åpne den og følg telefonens installasjonsdialog. Android kan kreve engangstillatelse til å installere apper fra den aktuelle filappen/nettleseren. Gi bare tillatelsen til en kjent, verifisert filkilde.
 
 Debug-APK er signert for testinstallasjon, ikke en produksjonsutgave til Google Play. En ny CI-jobb kan få en ny debug-nøkkel. Android krever samme signatur ved oppdateringer; derfor kan en senere debug-utgave kreve avinstallasjon, som også sletter den lokale Instagram-økten. For en langsiktig versjon bør en varig, beskyttet signeringsnøkkel konfigureres.
@@ -55,7 +55,14 @@ Eller kjør direkte `gradle assembleDebug`. APK fra lokal bygging: `app/build/ou
 4. Trykk **Fullskjerm** for å skjule nettlesergrensesnittet. Avslutt med knappen på toppen eller tilbakeknappen.
 5. Åpne **Meny** for å styre menyfilteret, nullstille statistikken, få innloggingshjelp eller slette lokal økt.
 
-## Innlogging og challenge (nytt i 0.1.1)
+## Facebook-innlogging (nytt i 0.1.2)
+
+- Trykk **Fortsett med Facebook** under innlogging eller i Meny. Velg **Bruk Instagrams Facebook-innlogging** og følg Metas offisielle sider hvis alternativet tilbys.
+- Alternativt velger du **Logg inn på Facebook først**. Facebook åpnes i samme WebView, slik at dens egen nettleserøkt kan brukes ved retur til Instagram. Fullfør eventuelle sikkerhetskontroller og trykk **Til Instagram**.
+- Brukerinitierte autentiseringsvinduer kan åpnes i et eget WebView-vindu med synlig domene, samme cookie-lager og avvisning av ukjente hovedsidenavigasjoner. Filteret kjører ikke i dette vinduet. Lukk vinduet når Meta har fullført eller avbrutt innloggingen.
+- Den installerte Facebook-appens innlogging kopieres ikke. Meta kan kreve at du logger inn på nytt, godkjenner en challenge eller avvise WebView. Appen bruker ikke en egen OAuth-klient eller uoffisielle innloggings-API-er.
+
+## Innlogging og challenge
 
 - Bruk Instagrams egne alternativer for tofaktorautentisering, SMS, reservekode eller godkjenning, hvis Instagram tilbyr dem. Reels Browser lager eller sender aldri sikkerhetskoder selv.
 - **Hjelp** i toppen på sikkerhetssiden åpner en veiledning. Via den kan du åpne den offisielle Instagram-appen, godkjenne din egen innloggingsforespørsel og gå tilbake til Reels Browser uten å laste på nytt.
@@ -68,7 +75,7 @@ Eller kjør direkte `gradle assembleDebug`. APK fra lokal bygging: `app/build/ou
 - Minste Android-versjon: Android 8.0 (API 26). Kompileres mot API 35, target API 34 for denne private prototypen.
 - Bare INTERNET-tillatelse, ingen egen backend, ingen annonse-SDK, ingen analyse-SDK.
 - Kotlin injiserer kun filteret på godkjente HTTPS-innholdsadresser under instagram.com. På dedikerte autentiseringssider injiseres det ikke. Ved synlige påloggingsfelt/2FA-dialoger på innholdssider settes filteret på pause; bare en boolsk indikator og filtertellere overføres til native kode, aldri feltverdier, passord, koder, cookies eller meldinger.
-- SSL-feil avvises. Lokal filtilgang og klarteksttrafikk er deaktivert. Godkjente, eksakte Instagram- og Meta-domener kan brukes i innloggingsflyten. Facebook-sider er begrenset til autentiseringsruter. Ukjente videresendinger blokkeres, og eksterne lenker åpnes bare etter brukerhandling og bekreftelse. Tredjeparts informasjonskapsler tillates midlertidig i autentiseringsflyten; de deaktiveres når man går tilbake til vanlig bruk. TLS-validering og sikker nettlesing beholdes.
+- SSL-feil avvises. Lokal filtilgang og klarteksttrafikk er deaktivert. Godkjente, eksakte Instagram- og Meta-domener kan brukes i innloggingsflyten. Facebook-sider er begrenset til autentiseringsruter og en kontekstavhengig landingsside etter Facebook-innlogging. Ukjente videresendinger blokkeres, og eksterne lenker åpnes bare etter brukerhandling og bekreftelse. Tredjeparts informasjonskapsler tillates midlertidig i autentiseringsflyten; de deaktiveres når man går tilbake til vanlig bruk. TLS-validering og sikker nettlesing beholdes.
 - Nettleserinnlogging og teller lagres i appens lokale data. Instagrams sikkerhets- og sesjonsregler bestemmer hvor lenge innloggingen varer.
 - Filteret bruker ingen uoffisielle API-er, og endrer ikke Instagram-kontoens serverdata. Det fjerner synligheten lokalt, ikke nødvendigvis annonsetrafikk.
 

@@ -90,4 +90,47 @@ class AuthNavigationPolicyTest {
         assertEquals("", policy.displayHost("http://www.instagram.com/login/"))
         assertEquals("", policy.displayHost("https://name@www.instagram.com/"))
     }
+    @Test fun supportsVersionedFacebookOAuthRoutes() {
+        for (url in listOf("https://www.facebook.com/v20.0/dialog/oauth?state=fixture",
+            "https://m.facebook.com/v2.12/dialog/oauth/confirm",
+            "https://touch.facebook.com/dialog/oauth/?state=fixture")) {
+            assertTrue(url, policy.facebookAuthentication(url))
+            assertTrue(url, policy.allowed(url))
+            assertFalse(url, policy.filterAllowed(url))
+        }
+        assertFalse(policy.allowed("https://www.facebook.com/v20.0/dialog/oauth-not-a-route"))
+    }
+
+    @Test fun facebookHomepageIsAllowedOnlyDuringExplicitContinuation() {
+        for (url in listOf("https://www.facebook.com/", "https://m.facebook.com/?_rdr",
+            "https://web.facebook.com/home.php", "https://facebook.com/home/")) {
+            assertFalse(url, policy.allowed(url))
+            assertTrue(url, policy.allowed(url, facebookContinuation = true))
+            assertTrue(url, policy.facebookReturn(url, facebookContinuation = true))
+            assertTrue(url, policy.authentication(url, facebookContinuation = true))
+            assertFalse(url, policy.filterAllowed(url))
+        }
+    }
+
+    @Test fun facebookContinuationDoesNotAllowUnrelatedRoutes() {
+        for (url in listOf("https://www.facebook.com/reels/", "https://www.facebook.com/groups/example/",
+            "https://www.facebook.com/messages/")) {
+            assertFalse(url, policy.allowed(url, facebookContinuation = true))
+        }
+    }
+
+    @Test fun facebookContinuationCannotTrustAnImpostor() {
+        for (url in listOf("https://www.facebook.com.example.org/", "https://www.facebook.com@evil.example/",
+            "http://m.facebook.com/login.php", "https://m.facebook.com:8443/login.php")) {
+            assertFalse(url, policy.allowed(url, facebookContinuation = true))
+        }
+    }
+
+    @Test fun facebookAuthClassificationPreservesInstagramReturnPolicy() {
+        assertTrue(policy.facebookAuthentication("https://www.facebook.com/login.php"))
+        assertFalse(policy.facebookAuthentication("https://www.facebook.com/"))
+        assertEquals(AuthNavigationPolicy.Page.CONTENT, policy.classify("https://www.instagram.com/reels/", true))
+        assertTrue(policy.filterAllowed("https://www.instagram.com/reels/"))
+    }
+
 }

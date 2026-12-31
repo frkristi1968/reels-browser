@@ -9,7 +9,7 @@ import java.util.Locale
  * A host is matched exactly, never by a permissive substring or suffix.
  */
 internal object AuthNavigationPolicy {
-    enum class Page { CONTENT, AUTHENTICATION, INSTAGRAM_PAGE, EXTERNAL, INVALID }
+    enum class Page { CONTENT, AUTHENTICATION, FACEBOOK_RETURN, INSTAGRAM_PAGE, EXTERNAL, INVALID }
 
     private val instagram = setOf("instagram.com", "www.instagram.com", "m.instagram.com")
     private val metaAuth = setOf(
@@ -18,7 +18,9 @@ internal object AuthNavigationPolicy {
         "auth.meta.com",
         "accounts.meta.com"
     )
-    private val facebook = setOf("facebook.com", "www.facebook.com", "m.facebook.com")
+    private val facebook = setOf("facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "touch.facebook.com")
+    private val versionedFacebookOauth = Regex("""^/v[0-9]+(?:\.[0-9]+)?/dialog/oauth(?:/|$)""")
+    private val facebookReturnPaths = setOf("/", "/home", "/home/", "/home.php")
     private val instagramAuthPaths = listOf(
         "/accounts", "/challenge", "/checkpoint", "/two_factor", "/two-factor",
         "/login", "/oauth", "/consent", "/security", "/auth", "/account"
@@ -27,7 +29,7 @@ internal object AuthNavigationPolicy {
         "/login", "/login.php", "/checkpoint", "/recover", "/security",
         "/dialog/oauth", "/oauth/authorize", "/two_factor", "/two-factor",
         "/confirmemail.php", "/confirmemail", "/accounts", "/consent",
-        "/privacy/consent", "/device", "/auth"
+        "/privacy/consent", "/device", "/auth", "/dialog/return/arbiter", "/twofactor", "/settings/security"
     )
 
     private fun parse(url: String?): URI? {
@@ -42,7 +44,7 @@ internal object AuthNavigationPolicy {
     private fun prefix(path: String, segment: String): Boolean =
         path == segment || path.startsWith("$segment/")
 
-    fun classify(url: String?): Page {
+    fun classify(url: String?, facebookContinuation: Boolean = false): Page {
         val uri = parse(url) ?: return Page.INVALID
         val host = uri.host.lowercase(Locale.ROOT)
         val path = uri.path.orEmpty().ifEmpty { "/" }.lowercase(Locale.ROOT)
@@ -53,19 +55,33 @@ internal object AuthNavigationPolicy {
                 else -> Page.INSTAGRAM_PAGE
             }
             host in metaAuth -> Page.AUTHENTICATION
-            host in facebook && facebookAuthPaths.any { prefix(path, it) } -> Page.AUTHENTICATION
+            host in facebook && (facebookAuthPaths.any { prefix(path, it) } ||
+                versionedFacebookOauth.containsMatchIn(path)) -> Page.AUTHENTICATION
+            host in facebook && facebookContinuation && path in facebookReturnPaths -> Page.FACEBOOK_RETURN
             else -> Page.EXTERNAL
         }
     }
 
-    fun allowed(url: String?): Boolean = when (classify(url)) {
-        Page.CONTENT, Page.AUTHENTICATION, Page.INSTAGRAM_PAGE -> true
-        Page.EXTERNAL, Page.INVALID -> false
-    }
+    fun allowed(url: String?, facebookContinuation: Boolean = false): Boolean =
+        when (classify(url, facebookContinuation)) {
+            Page.CONTENT, Page.AUTHENTICATION, Page.FACEBOOK_RETURN, Page.INSTAGRAM_PAGE -> true
+            Page.EXTERNAL, Page.INVALID -> false
+        }
 
     fun filterAllowed(url: String?): Boolean = classify(url) == Page.CONTENT
 
-    fun authentication(url: String?): Boolean = classify(url) == Page.AUTHENTICATION
+    fun authentication(url: String?, facebookContinuation: Boolean = false): Boolean {
+        val page = classify(url, facebookContinuation)
+        return page == Page.AUTHENTICATION || page == Page.FACEBOOK_RETURN
+    }
+
+    fun facebookAuthentication(url: String?): Boolean =
+        displayHost(url) in facebook && classify(url) == Page.AUTHENTICATION
+
+    fun facebookReturn(url: String?, facebookContinuation: Boolean): Boolean =
+        classify(url, facebookContinuation) == Page.FACEBOOK_RETURN
+
+    fun facebookPage(url: String?): Boolean = displayHost(url) in facebook
 
     fun displayHost(url: String?): String = parse(url)?.host?.lowercase(Locale.ROOT).orEmpty()
 }
