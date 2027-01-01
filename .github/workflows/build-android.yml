@@ -49,15 +49,15 @@ jobs:
       - name: Verify standard debug signature
         run: |
           "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk ReelsBrowser-0.1.7-debug.apk
-          sha256sum ReelsBrowser-0.1.7-debug.apk > ReelsBrowser-0.1.7-debug.apk.sha256
-          "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt" dump badging ReelsBrowser-0.1.7-debug.apk | grep -F "package: name='no.reelsbrowser.app' versionCode='8' versionName='0.1.7'"
+          cp app/build/outputs/apk/debug/app-debug.apk ReelsBrowser-0.1.8-debug.apk
+          sha256sum ReelsBrowser-0.1.8-debug.apk > ReelsBrowser-0.1.8-debug.apk.sha256
+          "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0/aapt" dump badging ReelsBrowser-0.1.8-debug.apk | grep -F "package: name='no.reelsbrowser.app' versionCode='9' versionName='0.1.8'"
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: ReelsBrowser-0.1.7-debug
+          name: ReelsBrowser-0.1.8-debug
           path: |
-            ReelsBrowser-0.1.7-debug.apk
-            ReelsBrowser-0.1.7-debug.apk.sha256
+            ReelsBrowser-0.1.8-debug.apk
+            ReelsBrowser-0.1.8-debug.apk.sha256
           if-no-files-found: error
           retention-days: 14

@@ -317,7 +317,7 @@ async function run() {
       const stats=await report();
       assert.equal(stats.aiMapped,0);
       assert.equal(stats.aiCount,2);
-      assert.equal(stats.aiFallbackAttempts,2);
+      assert.equal(stats.aiFallbackAttempts,1);
       assert(stats.aiNextKnown>=1);
       assert.equal(await has("normal","rb-v1-reel-ai"),false);
     });
@@ -427,64 +427,136 @@ async function run() {
       assert(Math.abs(offset)<3);
       assert.equal((await report()).aiSwipeRequest,0);
     });
-    await test("Three preloaded KI cards are covered before arrival without touching the ordinary current card", async () => {
-      await load("/reels/", "<main id='scroller'>"+reel("normal","Creator")+
-        viewportCard("ki1",true)+viewportCard("ki2",true)+viewportCard("ki3",true)+"</main>",
-        {enabled:false,aiEnabled:true,advanceAllowed:false});
-      assert.equal((await report()).aiPreviewPrepared,3);
-      assert.equal((await report()).aiPreviewVisible,0);
-      assert.equal(await has("normal","rb-v1-ai-preview"),false);
-      for (const id of ["ki1","ki2","ki3"]) {
-        assert.equal(await has(id,"rb-v1-ai-preview"),true);
-        const st=await page.locator("#"+id).evaluate(e=>({h:e.getBoundingClientRect().height,
-          pointer:getComputedStyle(e).pointerEvents, cover:getComputedStyle(e,"::after").backgroundColor,
-          coverPointer:getComputedStyle(e,"::after").pointerEvents}));
-        assert.equal(st.h,720);
-        assert.equal(st.pointer,"auto");
-        assert.equal(st.cover,"rgb(8, 10, 11)");
-        assert.equal(st.coverPointer,"none");
-      }
+    const simulateGesture = async (scrollTop, startX=190, startY=580, endX=185, endY=150, hold=0) => {
+      await page.evaluate(({startX,startY,scrollTop})=>{
+        const el=document.getElementById("scroller");
+        const t=new Touch({identifier:1,target:el,clientX:startX,clientY:startY});
+        el.dispatchEvent(new TouchEvent("touchstart",{bubbles:true,touches:[t],changedTouches:[t]}));
+        el.scrollTo({top:scrollTop,behavior:"instant"});
+      },{startX,startY,scrollTop});
+      if(hold) await page.waitForTimeout(hold);
+      await page.evaluate(({endX,endY})=>{
+        const el=document.getElementById("scroller");
+        const t=new Touch({identifier:1,target:el,clientX:endX,clientY:endY});
+        el.dispatchEvent(new TouchEvent("touchend",{bubbles:true,touches:[],changedTouches:[t]}));
+      },{endX,endY});
+    };
+    await test("Rolling buffer checks the next six real slots without masking the current ordinary Reel", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",false)+
+        Array.from({length:5},(_,i)=>viewportCard("ki"+i,true)).join("")+
+        viewportCard("normal2",false)+viewportCard("normal3",false)+"</main>",{enabled:false,aiEnabled:true,advanceAllowed:false});
+      const stats=await report();
+      assert.equal(stats.aiBuffered,6);
+      assert.equal(stats.aiBufferedMarked,5);
+      assert.equal(stats.aiNextReady,6);
       assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),0);
+      assert.equal(await page.locator("#ki0").evaluate(e=>getComputedStyle(e).scrollSnapAlign),"start");
+      assert.equal(await page.locator("#ki0").evaluate(e=>getComputedStyle(e).visibility),"visible");
+      assert.equal(await page.locator("#rb-v1-ai-curtain").count(),0);
+      assert.equal(await page.locator(".rb-v1-ai-preview,.rb-v1-ai-preview-media").count(),0);
     });
-    await test("Unmapped visible KI label is curtained before the next full scan and released on recycle", async () => {
-      await load("/reels/", "<main><div style='height:720px;position:relative'><span id='badge' style='position:absolute;bottom:32px;left:30px'>Creator</span></div></main>",
-        {enabled:false,aiEnabled:true,advanceAllowed:false});
-      await page.locator("#badge").evaluate(e=>e.textContent="KI-innhold");
-      await page.waitForFunction(()=>document.getElementById("rb-v1-ai-curtain")?.style.display==="block",null,{timeout:1000});
-      assert((await report()).aiPreviewVisible>=1);
-      const cover=await page.locator("#rb-v1-ai-curtain").evaluate(e=>({ptr:getComputedStyle(e).pointerEvents,h:e.getBoundingClientRect().height}));
-      assert.equal(cover.ptr,"none"); assert(cover.h>=400);
-      assert.equal(await page.evaluate(()=>document.elementFromPoint(195,360).id),"");
-      await page.locator("#badge").evaluate(e=>e.textContent="Vanlig");
-      await page.waitForFunction(()=>document.getElementById("rb-v1-ai-curtain")?.style.display==="none",null,{timeout:1000});
-      assert.equal((await report()).aiPreviewVisible,0);
+    await test("Six consecutive marked slots are passed by one instant aligned jump, even on a smooth scroller", async () => {
+      await load("/reels/", "<main id='scroller' style='scroll-behavior:smooth'>"+
+        Array.from({length:6},(_,i)=>viewportCard("ki"+i,true)).join("")+viewportCard("normal",false)+viewportCard("last",false)+"</main>",
+        {enabled:false,aiEnabled:true});
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-4320)<3,null,{timeout:1100});
+      const stats=await report();
+      assert.equal(stats.aiCount,6);
+      assert.equal(stats.aiFallbackAttempts,1);
+      assert.equal(stats.aiFallbackSuccess,6);
+      const top=await page.locator("#normal").evaluate(e=>e.getBoundingClientRect().top);
+      assert(Math.abs(top)<3);
+      assert.equal(await page.locator("#rb-v1-ai-curtain").count(),0);
     });
-    await test("Mapped preview is restored promptly when card loses its disclosure", async () => {
-      await load("/reels/", "<main>"+reel("ki1","Creator","<span id='badge'>KI-innhold</span>")+reel("normal","Creator")+"</main>",{enabled:false,aiEnabled:true,advanceAllowed:false});
-      assert.equal(await has("ki1","rb-v1-ai-preview"),true);
-      const before=await page.locator("#ki1").evaluate(e=>e.getBoundingClientRect().height);
-      await page.locator("#badge").evaluate(e=>e.textContent="Vanlig");
-      await page.waitForFunction(()=>!document.getElementById("ki1").classList.contains("rb-v1-ai-preview"),null,{timeout:1000});
-      assert.equal(await page.locator("#ki1").evaluate(e=>e.getBoundingClientRect().height),before);
-      assert.equal(await has("normal","rb-v1-ai-preview"),false);
+    await test("An upward gesture towards a prepared KI run lands at the first non-marked slot", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",false)+
+        Array.from({length:5},(_,i)=>viewportCard("ki"+i,true)).join("")+
+        viewportCard("ready",false)+viewportCard("after",false)+"</main>",{enabled:false,aiEnabled:true});
+      assert.equal((await report()).aiNextReady,6);
+      await simulateGesture(720);
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-4320)<3,null,{timeout:1000});
+      const stats=await report();
+      assert.equal(stats.aiEarlyHops,1);
+      assert.equal(stats.aiCount,5);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiBuffered===1);
+      assert.equal((await report()).aiNextReady,1);
     });
-    await test("Preview overlay fails open when remaining on one KI Reel without a successor", async () => {
-      await load("/reels/", "<main><div style='height:720px;position:relative'><span style='position:absolute;bottom:32px;left:30px'>KI-innhold</span></div></main>",{enabled:false,aiEnabled:true,advanceAllowed:false});
-      await page.waitForFunction(()=>document.getElementById("rb-v1-ai-curtain")?.style.display==="block");
-      await page.waitForFunction(()=>document.getElementById("rb-v1-ai-curtain")?.style.display==="none",null,{timeout:4200});
-      assert.equal((await report()).aiPreviewVisible,0);
+    await test("Buffer extends past six marked slots to find a loaded non-marked destination", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",false)+
+        Array.from({length:9},(_,i)=>viewportCard("ki"+i,true)).join("")+
+        viewportCard("ready",false)+viewportCard("after",false)+"</main>",{enabled:false,aiEnabled:true});
+      assert.equal((await report()).aiBuffered,10);
+      assert.equal((await report()).aiBufferedMarked,9);
+      assert.equal((await report()).aiNextReady,10);
+      await simulateGesture(720);
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-7200)<3,null,{timeout:1300});
+      assert.equal((await report()).aiCount,9);
+      assert.equal((await report()).aiEarlyHops,1);
     });
-    await test("Prepared masks and detached curtain never persist into authentication or when disabled", async () => {
-      await load("/reels/", "<main>"+viewportCard("ki1",true)+viewportCard("normal",false)+"</main>",{enabled:false,aiEnabled:true,advanceAllowed:false});
-      assert.equal(await has("ki1","rb-v1-ai-preview"),true);
+    await test("Contiguous full-height plain slots without CSS snap use real card geometry", async () => {
+      const plain=(id,marked)=>viewportCard(id,marked).replace("scroll-snap-align:start","scroll-snap-align:none").replace("height:720px","height:620px");
+      await load("/reels/", "<main id='scroller' style='height:620px;scroll-snap-type:none'>"+
+        plain("ki1",true)+plain("ki2",true)+plain("ready",false)+plain("after",false)+"</main>",
+        {enabled:false,aiEnabled:true});
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-1240)<3,null,{timeout:1100});
+      assert.equal((await report()).aiCount,2);
+      assert.equal(await page.locator("#ready").evaluate(e=>Math.round(e.getBoundingClientRect().top)),0);
+    });
+    await test("Group navigation never crosses an intervening unmarked slot", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("ki1",true)+viewportCard("ki2",true)+
+        viewportCard("ordinary",false)+viewportCard("laterki",true)+viewportCard("last",false)+"</main>",{enabled:false,aiEnabled:true});
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-1440)<3);
+      await page.waitForTimeout(700);
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),1440);
+      assert.equal((await report()).aiCount,2);
+    });
+    await test("A recycled future badge is revalidated before a gesture can skip its card", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",false)+viewportCard("ki1",true)+viewportCard("last",false)+"</main>",
+        {enabled:false,aiEnabled:true});
+      assert.equal((await report()).aiNextReady,2);
+      await page.locator("#ki1 .detected-badge").evaluate(e=>e.textContent="Vanlig");
+      await simulateGesture(720);
+      await page.waitForTimeout(750);
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),720);
+      assert.equal((await report()).aiCount,0);
+      assert.equal((await report()).aiEarlyHops,0);
+    });
+    await test("User touch is not interrupted by a buffered skip before release", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",false)+viewportCard("ki1",true)+viewportCard("last",false)+"</main>",{enabled:false,aiEnabled:true});
+      await page.evaluate(()=>{
+        const el=document.getElementById("scroller");
+        const t=new Touch({identifier:1,target:el,clientX:190,clientY:550});
+        el.dispatchEvent(new TouchEvent("touchstart",{bubbles:true,touches:[t],changedTouches:[t]}));
+        el.scrollTo({top:720,behavior:"instant"});
+      });
+      await page.waitForTimeout(450);
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),720);
+      assert.equal((await report()).aiCount,0);
+      await page.evaluate(()=>{
+        const el=document.getElementById("scroller");
+        el.dispatchEvent(new TouchEvent("touchend",{bubbles:true,touches:[],changedTouches:[]}));
+      });
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-1440)<3,null,{timeout:1500});
+      assert.equal((await report()).aiCount,1);
+    });
+    await test("A newly revealed KI badge is handled by the bounded idle mutation pass", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",true).replace("KI-innhold","Vanlig")+viewportCard("last",false)+"</main>",
+        {enabled:false,aiEnabled:true});
+      await page.locator("#normal .detected-badge").evaluate(e=>e.textContent="KI-innhold");
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-720)<3,null,{timeout:1000});
+      assert.equal((await report()).aiCount,1);
+    });
+    await test("Buffer clears and cannot jump during authentication or when KI filter is disabled", async () => {
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",false)+viewportCard("ki1",true)+viewportCard("last",false)+"</main>",{enabled:false,aiEnabled:true});
+      assert.equal((await report()).aiBuffered,2);
       await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:false}));
-      assert.equal(await has("ki1","rb-v1-ai-preview"),false);
-      assert.equal((await report()).aiPreviewPrepared,0);
+      assert.equal((await report()).aiBuffered,0);
       await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:true}));
-      assert.equal(await has("ki1","rb-v1-ai-preview"),true);
+      assert.equal((await report()).aiBuffered,2);
       await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend","<div role='dialog' style='position:fixed;inset:0'><input type='password'></div>"));
-      await page.waitForFunction(()=>!document.getElementById("ki1").classList.contains("rb-v1-ai-preview"),null,{timeout:1000});
-      assert.equal((await report()).aiPreviewVisible,0);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiBuffered===0,null,{timeout:1000});
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),0);
+      assert.equal((await report()).aiCount,0);
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(failures, [], "Browser filter test failures");

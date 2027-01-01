@@ -1,4 +1,4 @@
-# Reels Browser · Android-prototype 0.1.7
+# Reels Browser · Android-prototype 0.1.8
 
 En uavhengig, norsk Android-nettleser for Instagram Reels. Den viser den offisielle mobilnettsiden i Android WebView, ikke en klone av Instagram-appen. Brukeren logger inn hos Instagram selv og beholder den personlige nettfeeden.
 
@@ -25,7 +25,7 @@ Prosjektet inneholder `.github/workflows/build-android.yml`, en GitHub Actions-j
 1. Legg **innholdet i ReelsBrowser-mappen** i roten av en privat GitHub-repo, inkludert den skjulte `.github`-mappen.
 2. Push til `main` eller `master`, eller start **Build Reels Browser APK** manuelt under Actions.
 3. Workflow kjører syntetiske DOM-tester i Chromium, bygger Android med Gradle, utfører lint og verifiserer APK-signatur.
-4. Last ned artefaktet `ReelsBrowser-0.1.7-debug`. ZIP-filen inneholder én standard-APK og SHA-256-kontrollsum.
+4. Last ned artefaktet `ReelsBrowser-0.1.8-debug`. ZIP-filen inneholder én standard-APK og SHA-256-kontrollsum.
 5. Overfør selve .apk-filen til Android (f.eks. via Dropbox), åpne den og følg telefonens installasjonsdialog. Android kan kreve engangstillatelse til å installere apper fra den aktuelle filappen/nettleseren. Gi bare tillatelsen til en kjent, verifisert filkilde.
 
 Debug-APK er signert for testinstallasjon, ikke en produksjonsutgave til Google Play. En ny CI-jobb kan få en ny debug-nøkkel. Android krever samme signatur ved oppdateringer; derfor kan en senere debug-utgave kreve avinstallasjon, som også sletter den lokale Instagram-økten. For en langsiktig versjon bør en varig, beskyttet signeringsnøkkel konfigureres.
@@ -48,7 +48,7 @@ På Windows: `./bootstrap-gradle.ps1`, deretter `./gradlew.bat assembleDebug`.
 
 Eller kjør direkte `gradle assembleDebug`. APK fra lokal bygging: `app/build/outputs/apk/debug/app-debug.apk`.
 
-## KI-filter (oppdatert i 0.1.7)
+## KI-filter (oppdatert i 0.1.8)
 
 Trykk **KI av** i toppraden for å slå på KI-filteret, eller bruk egen bryter under Meny. Innstillingen huskes lokalt. Den virker uavhengig av annonsefilteret på Reels og vanlig feed. Korte, eksakte KI-opplysninger (for eksempel «KI-innhold», «AI info», «Made with AI» og «Laget med KI») eller eksplisitt KI-metadata knyttet til et individuelt kort kan bli filtrert. Vanlige kommentarer/bildetekster om KI blir ikke forsøkt klassifisert. Filteret analyserer ikke bilder, lyd eller video, og kan derfor ikke sikkert fange umerket KI-innhold. KI-merking kan også omfatte innhold som er redigert med KI. Statistikk føres separat; et innlegg som er både annonse og KI-merket, kan telle i begge kategorier.
 
@@ -58,7 +58,7 @@ Trykk **KI av** i toppraden for å slå på KI-filteret, eller bruk egen bryter 
 
 0.1.6 prioriterte respons ved manuell sveiping: KI-Reels hoppes over én om gangen uten å skjule videokortet eller pause en gjenbrukt avspiller. Neste merkede Reel forhåndssjekkes, men hvert enkelt hopp bekreftes før et nytt forsøk. Hopp bruker neste faktiske korts scroll-snap-posisjon, ikke skjermens høyde. Hvis den ikke kan fastslås, brukes et vanlig sveip. En uvirksom DOM-rulling kan følges av høyst ett native reservesveip for samme synlige merke. Filtrering bruker bufrede kandidater og utsetter belastende DOM-søk mens brukeren sveiper. Feedkort skjules fortsatt.
 
-0.1.7 forhåndssjekker opptil tre tilgjengelige neste kort i Instagrams allerede lastede DOM. Den lokale bufferen inneholder bare filterstatus og elementreferanser, ikke video eller kontodata. Kjente KI-kort skjermes visuelt før de kommer frem, uten å endre kortenes størrelse, ta imot berøringer eller pause avspilleren. Synlige frittstående merker får en midlertidig visuell skjerming. Hurtig, avgrenset kontroll av nye merker skjer mellom fullstendige filterrunder. Dersom Instagram ikke har lastet inn merket før visning, kan et kort blink fortsatt forekomme. Skjermingen oppheves dersom et hopp ikke lykkes, for å unngå en fastlåst svart skjerm.
+0.1.8 erstatter den visuelle KI-skjermingen med en rullerende buffer av seks allerede lastede, sammenhengende videokort etter det gjeldende kortet, med avgrenset utvidelse opptil tolv dersom alle seks er merket. Appen beholder kun elementreferanser og filterstatus, forkaster passerte oppføringer og fyller på når Instagram laster mer. En sammenhengende rekke av bekreftede KI-kort kan hoppes over i én øyeblikkelig, presist justert rulling til neste faktiske kort uten synlig KI-merke. Under visse oppadgående sveip kan et slikt forhåndskjent mål nås allerede ved slipp av fingeren; ellers kontrolleres etter at nettstedets naturlige rulling har roet seg. Ingen KI-visuelle deksler, skjulte videoelementer, endret snap-CSS, lastet ned video eller endret geometri. Hvis det ikke finnes et ubrutt kjent kortforløp, brukes den eksisterende konservative reservehåndteringen. Instagrams innlasting avgjør hvor mange kort og merker som er tilgjengelige; det er ikke mulig å garantere en klar umerket Reel i alle situasjoner eller at et sent lastet KI-merke ikke blinker frem.
 
 Fra 0.1.4 produseres kun standardversjonen. Tidligere side-ved-side-utgaver har eget app-ID og kan ikke oppdateres med standardfilen.
 

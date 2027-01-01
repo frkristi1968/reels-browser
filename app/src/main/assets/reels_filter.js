@@ -37,11 +37,10 @@
   const CLASS_AI_REEL = "rb-v1-reel-ai";
   const CLASS_AI_FEED = "rb-v1-feed-ai";
   const CLASS_NAV = "rb-v1-distraction";
-  const CLASS_PREVIEW = "rb-v1-ai-preview";
-  const CLASS_PREVIEW_MEDIA = "rb-v1-ai-preview-media";
-  const PREVIEW_ID = "rb-v1-ai-curtain";
-  const PREVIEW_LIMIT = 4; // Current plus the next three loaded cards.
-  const PREVIEW_MAX_MS = 2200; // Fail open if Instagram cannot advance.
+  const BUFFER_AHEAD = 6, BUFFER_MAX = 12;
+  const AI_COOLDOWN = 360;
+  const TOUCH_SETTLE_MS = 170;
+  const SCROLL_SETTLE_MS = 105;
 
   const session = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
   const counted = new Set();
@@ -61,9 +60,10 @@
   let markerCache = { ad: [], ai: [] }, cacheDirty = true, lastCollect = 0, lastScan = 0;
   let scanVideoCounts = new WeakMap(), pendingMappedAI = null, lastScanMs = 0;
   let lastScrollEvent = 0;
-  const previewCards = new Map();
-  let previewCurtain = null, previewEpisode = null, previewFrame = 0;
-  let previewMutations = [], lastPreview = 0, previewVisible = 0;
+  let buffer = null, pendingBuffered = null;
+  let fastTimer = 0, fastMutations = [], lastFast = 0;
+  let manualGesture = null, gestureGeneration = 0, earlyHopCount = 0;
+  const failedBuffered = new WeakMap();
 
   const fallbackCounted = new Set();
   // The diagnostic report exports only counts, never page text or post IDs.
@@ -97,12 +97,7 @@
     style.textContent =
       "." + CLASS_REEL + "{visibility:hidden!important;pointer-events:none!important;}" +
       "." + CLASS_FEED + ",." + CLASS_AI_FEED + "{display:none!important;}" +
-      "." + CLASS_NAV + "{display:none!important;}" +
-      // A positioned, verified card receives a purely visual cover. No
-      // display/visibility/pointer changes; video and snap geometry survive.
-      "." + CLASS_PREVIEW + "::after{content:''!important;position:absolute!important;inset:0!important;background:#080a0b!important;z-index:2147483646!important;pointer-events:none!important;}" +
-      "." + CLASS_PREVIEW_MEDIA + " video,." + CLASS_PREVIEW_MEDIA + " canvas,." + CLASS_PREVIEW_MEDIA + " img{filter:brightness(0)!important;}" +
-      "#" + PREVIEW_ID + "{position:fixed!important;z-index:2147483647!important;pointer-events:none!important;background:#080a0b!important;margin:0!important;padding:0!important;border:0!important;}";
+      "." + CLASS_NAV + "{display:none!important;}";
 
     (document.head || document.documentElement).appendChild(style);
   }
@@ -361,11 +356,11 @@
   function skip(root) {
     const now = Date.now();
     const isAI = root.classList.contains(CLASS_AI_REEL);
-    if (now - lastScroll < 950 || (isAI && pendingMappedAI)) return;
+    if (now - lastScroll < (isAI ? AI_COOLDOWN : 950) || (isAI && (pendingMappedAI || pendingBuffered))) return;
     const previous = attempts.get(root) || { key: rootKey(root), count: 0, time: 0 };
     const key = rootKey(root);
     const attempt = previous.key === key ? previous : { key, count: 0, time: 0 };
-    if (attempt.count >= 3 || now - attempt.time < 1000) return;
+    if (attempt.count >= 3 || now - attempt.time < (isAI ? 650 : 1000)) return;
     const box = root.getBoundingClientRect();
     const scroller = findScrollable(root);
     const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
@@ -534,11 +529,28 @@
     return ["start","center","end"].includes(first) ? first : "";
   }
   function isSnapCard(el, scroller) {
-    if (!el || el === scroller || !blockSnapAlign(el)) return false;
+    if (!el || el === scroller || el.matches('html,body,main,nav,[role="navigation"],[role="main"],[role="dialog"]')) return false;
     const r = el.getBoundingClientRect();
     const viewport = scroller.clientHeight || window.innerHeight;
-    return r.height >= viewport * .55 && r.height <= viewport * 1.45 &&
-      r.width >= window.innerWidth * .45;
+    if (r.height < viewport*.55 || r.height > viewport*1.45 ||
+        r.width < window.innerWidth*.45) return false;
+    if (blockSnapAlign(el)) return true;
+    // Some renderers use a plain scroll container and full-height child
+    // slots rather than CSS snap. Accept only a tightly bounded sibling
+    // sequence with actual contiguous geometry; never guess an offset.
+    const parent=el.parentElement;
+    if (!parent || (parent!==scroller && parent.parentElement!==scroller) ||
+        r.width<window.innerWidth*.75 || r.height<viewport*.80 ||
+        r.height>viewport*1.23) return false;
+    for (const neighbor of [el.previousElementSibling,el.nextElementSibling]) {
+      if (!neighbor || neighbor.matches('nav,[role="navigation"],[role="dialog"]')) continue;
+      const n=neighbor.getBoundingClientRect();
+      const gap=n.top>=r.top?n.top-r.bottom:r.top-n.bottom;
+      if (n.width>=r.width*.85 && n.height>=viewport*.80 && n.height<=viewport*1.23 &&
+          Math.abs(n.left-r.left)<window.innerWidth*.12 && gap>=-12 &&
+          gap<=Math.max(20,viewport*.08)) return true;
+    }
+    return false;
   }
   function snapCardFor(marker, scroller) {
     if (!scroller || !scroller.contains(marker)) return null;
@@ -560,146 +572,206 @@
     }
     return null;
   }
-  // Local preview buffer: only disclosure state and DOM references, never
-  // downloads, video data, cookies or undisplayed server responses.
-  function removePreviewCard(card) {
-    card.classList.remove(CLASS_PREVIEW, CLASS_PREVIEW_MEDIA);
+  // Only card references and verified disclosure state are buffered.
+  // No CSS masking, hidden videos, snap target edits, media downloads or
+  // scroll listeners doing layout work. The site's actual snap slots remain.
+  function clearBuffer() {
+    buffer = null;
+    pendingBuffered = null;
+    fastMutations = [];
+    manualGesture = null; gestureGeneration++;
   }
-  function hideCurtain() {
-    if (previewCurtain) previewCurtain.style.display = "none";
-  }
-  function clearPreviews() {
-    for (const card of previewCards.keys()) removePreviewCard(card);
-    previewCards.clear();
-    previewEpisode = null;
-    previewVisible = 0;
-    hideCurtain();
-  }
-  function preparePreviews(kind, mapped, unresolved) {
-    if (!aiEnabled || kind !== "reels") { clearPreviews(); return; }
-    const next = new Map();
-    const h = window.innerHeight;
-    const consider = (card, marker) => {
-      if (!card || !marker || !card.contains(marker) || !aiLabel(marker) ||
-          marker.closest("p") || !compactDisclosure(marker, card)) return;
-      const r = card.getBoundingClientRect();
-      if (r.bottom <= 0 || r.top >= h * 4.2 || r.height <= 0 ||
-          r.height > h * 1.45 || r.width < window.innerWidth * .45 ||
-          r.left >= window.innerWidth || r.right <= 0) return;
-      if (!next.has(card)) next.set(card, marker);
-    };
-    for (const [card, markers] of mapped)
-      for (const marker of markers) consider(card, marker);
-    // Some Reels have no video element accessible to the filter, but their
-    // actual scrolling slot may be identifiable: that is a safe cover too.
-    for (const marker of unresolved.slice(0, 64)) {
-      const box = marker.getBoundingClientRect();
-      if (box.bottom <= 0 || box.top >= h*4.2 || marker.closest("p")) continue;
-      const card = snapCardFor(marker, findScrollable(marker));
-      if (card) consider(card, marker);
+  function bufferedMarker(card, labels) {
+    for (const marker of labels) {
+      if (marker.isConnected === false || !card.contains(marker) || !aiLabel(marker) ||
+          marker.closest("p") || !compactDisclosure(marker, card)) continue;
+      const st = getComputedStyle(marker);
+      if (st.display === "none" || st.visibility === "hidden" || st.visibility === "collapse") continue;
+      return marker;
     }
-    const selected = [...next].sort((a,b) => a[0].getBoundingClientRect().top -
-      b[0].getBoundingClientRect().top).slice(0, PREVIEW_LIMIT);
-    const keep = new Set(selected.map(entry => entry[0]));
-    for (const [card] of previewCards) {
-      if (!keep.has(card)) { removePreviewCard(card); previewCards.delete(card); }
-    }
-    for (const [card, marker] of selected) {
-      const old = previewCards.get(card);
-      if (old && old.marker === marker) continue;
-      removePreviewCard(card);
-      previewCards.set(card, { marker, entered: 0 });
-    }
+    return null;
   }
-  function applyPreviewCards(now) {
-    let masked = 0;
-    for (const [card, state] of previewCards) {
-      // Recycled cards must be released at the next visual check, not at
-      // the next expensive page scan.
-      if (card.isConnected === false || state.marker.isConnected === false ||
-          !card.contains(state.marker) || !aiLabel(state.marker)) {
-        removePreviewCard(card); previewCards.delete(card); continue;
+  function currentSnap() {
+    if (typeof document.elementFromPoint !== "function") return null;
+    const hit = document.elementFromPoint(window.innerWidth*.45, window.innerHeight*.5);
+    if (hit) {
+      const scroller = findScrollable(hit), card = snapCardFor(hit, scroller);
+      if (card && visibleReel(card)) return {card, scroller};
+    }
+    // A detached UI overlay may cover the center. Trust only a unique
+    // visible mapped Reel with a real snap ancestor.
+    const visible = [...activeRoots].filter(visibleReel);
+    if (visible.length === 1) {
+      const scroller = findScrollable(visible[0]), card = snapCardFor(visible[0], scroller);
+      if (card && visibleReel(card)) return {card, scroller};
+    }
+    return null;
+  }
+  function contiguousNext(card, scroller) {
+    const next = nextSnapCard(card, scroller);
+    if (!next || next === card || !scroller.contains(next) ||
+        findScrollable(next) !== scroller) return null;
+    const a = card.getBoundingClientRect(), b = next.getBoundingClientRect();
+    const h = scroller.clientHeight || window.innerHeight;
+    const gap = b.top-a.bottom;
+    // Reject unknown gaps, overlaps, stacked overlays and shared wrappers.
+    // Do not estimate a future card's position from screen height.
+    if (b.top <= a.top + 30 || gap < -Math.max(12,h*.03) ||
+        gap > Math.max(26,h*.10) || Math.abs(a.left-b.left) > window.innerWidth*.18) return null;
+    return next;
+  }
+  function buildBuffer() {
+    if (!aiEnabled) { buffer = null; return null; }
+    const start = currentSnap();
+    if (!start) { buffer = null; return null; }
+    const {card, scroller} = start;
+    const labels = markerCache.ai.slice(0, 192);
+    const slots = [];
+    let next = card, ready=false;
+    for (let i=0; next && i<=BUFFER_MAX; i++) {
+      const marker=bufferedMarker(next,labels);
+      slots.push({card:next, marker});
+      if (i>0 && !marker) ready=true;
+      // Keep six ahead normally; if every loaded next slot is marked,
+      // look a little farther for an unmarked destination, still bounded.
+      if (i>=BUFFER_AHEAD && ready) break;
+      next = contiguousNext(next,scroller);
+    }
+    buffer = {scroller, slots};
+    return buffer;
+  }
+  function bufferPlan(b = buffer, startIndex = 0) {
+    if (!b || b.slots.length < startIndex+2 || !b.slots[startIndex].marker) return null;
+    const {scroller, slots} = b;
+    // Revalidate each positive match immediately before jumping. Stop at
+    // the first unmarked/unknown slot (which may already be ordinary).
+    // If all six lookahead slots are marked, land on the last available
+    // one rather than guessing an unloaded successor.
+    let end = startIndex;
+    const skipped = [];
+    for (let i=startIndex; i<slots.length-1; i++) {
+      const cur=slots[i], next=slots[i+1];
+      if (!cur.marker || bufferedMarker(cur.card,[cur.marker]) !== cur.marker ||
+          contiguousNext(cur.card,scroller) !== next.card) break;
+      skipped.push(cur);
+      end=i+1;
+      if (!next.marker) break;
+    }
+    return end>startIndex ? {scroller, skipped, target:slots[end].card, end} : null;
+  }
+  function finishBuffered(kind, now = Date.now()) {
+    const p=pendingBuffered;
+    if (!p) return false;
+    if (!aiEnabled || kind !== "reels" || p.scroller.isConnected === false) {
+      pendingBuffered=null; return false;
+    }
+    const movement=p.scroller.scrollTop-p.scroll;
+    const arrived=movement>p.viewport*.20 && visibleReel(p.target);
+    if (!arrived && now-p.at<850) return true;
+    let confirmed=0;
+    // Count only cards demonstrably passed by actual forward movement,
+    // not merely the intended destination. Recycled DOM references do
+    // not change the recorded pre-jump positions.
+    for (const item of p.skipped) {
+      if (movement >= Math.max(20,item.distance-p.viewport*.11) &&
+          !aiCounted.has(item.key)) {
+        aiCounted.add(item.key);
+        aiCount++;
+        confirmed++;
       }
-      const r = card.getBoundingClientRect();
-      const visible = r.bottom > 0 && r.top < window.innerHeight &&
-        r.right > 0 && r.left < window.innerWidth;
-      if (visible && !state.entered) state.entered = now;
-      if (!visible) state.entered = 0;
-      const mask = !state.entered || now - state.entered < PREVIEW_MAX_MS;
-      const positioned = /^(?:relative|absolute|fixed|sticky)$/.test(getComputedStyle(card).position || "");
-      card.classList.toggle(CLASS_PREVIEW, mask && positioned);
-      card.classList.toggle(CLASS_PREVIEW_MEDIA, mask && !positioned);
-      if (visible && mask) masked++;
     }
-    return masked;
+    skipCount += confirmed;
+    if (p.fallback) fallbackSuccess += confirmed;
+    if (!confirmed) failedBuffered.set(p.skipped[0].card, {marker:p.skipped[0].marker, at:now});
+    pendingBuffered=null;
+    return false;
   }
-  function curtainRect(marker) {
-    // Prefer the actual visible scroll slot/viewport, not the Android
-    // screen. Keep the browser navigation and all gestures operable.
-    const scroller = fallbackScroller(marker);
-    const media = viewportMedia();
-    const main = marker.closest('main,[role="main"]');
-    const doc = document.documentElement;
-    const safeCard = scroller ? snapCardFor(marker, scroller) : null;
-    const target = safeCard || (scroller && scroller !== doc && scroller !== document.scrollingElement
-      ? scroller : (main || media));
-    const r = target ? target.getBoundingClientRect() :
-      {left:0, top:0, right:window.innerWidth, bottom:window.innerHeight};
-    let left = Math.max(0, r.left), top = Math.max(0, r.top);
-    let right = Math.min(window.innerWidth, r.right), bottom = Math.min(window.innerHeight, r.bottom);
-    if (right-left < window.innerWidth*.45 || bottom-top < window.innerHeight*(safeCard ? .12 : .40)) return null;
-    for (const nav of document.querySelectorAll('nav,[role="navigation"]')) {
-      const n = nav.getBoundingClientRect();
-      if (n.top > window.innerHeight*.65 && n.top < bottom && n.bottom >= bottom-4 &&
-          n.width >= window.innerWidth*.6 && n.height < window.innerHeight*.25) bottom = n.top;
-    }
-    return {left, top, width:right-left, height:bottom-top};
+  function tryBufferedHop(kind, now = Date.now()) {
+    if (kind !== "reels" || !aiEnabled || !advanceAllowed || touching ||
+        now < manualUntil || (typeof document.visibilityState === "string" && document.visibilityState !== "visible") ||
+        now-lastScroll < AI_COOLDOWN || pendingMappedAI || pendingBuffered) return false;
+    const plan=bufferPlan();
+    if (!plan) return false;
+    const {scroller, skipped, target} = plan;
+    const first=skipped[0];
+    // A genuine current card must still occupy the center when executing.
+    if (!visibleReel(first.card)) return false;
+    const actual=currentSnap();
+    if (!actual || actual.card!==first.card || actual.scroller!==scroller) return false;
+    return executeBuffered(plan,kind,now);
   }
-  function updatePreview(now = Date.now()) {
-    // The inexpensive preview pass does not walk the page or scroll it.
-    if (!aiEnabled || mode() !== "reels") { clearPreviews(); return; }
-    lastPreview = now;
-    previewVisible = applyPreviewCards(now);
-    // Unmapped attribution overlays cannot safely be attached to a card.
-    // A hit-tested visible exact label enables a temporary pointer-through
-    // curtain; it disappears as soon as that label leaves the viewport.
-    let chosen = null;
-    for (const marker of markerCache.ai.slice(0, 128)) {
-      if (marker.isConnected === false) continue;
-      const r = marker.getBoundingClientRect();
-      if (r.top >= window.innerHeight || r.bottom <= 0 || r.right <= 0 ||
-          r.left >= window.innerWidth) continue;
-      const visible = visibleDisclosure(marker);
-      if (visible && (!chosen || visible.y > chosen.y)) chosen = visible;
-    }
-    if (!chosen) { previewEpisode = null; hideCurtain(); return; }
-    const marker = chosen.marker;
-    if ([...previewCards].some(([card, state]) =>
-      card.contains(marker) && state.entered &&
-      (now-state.entered >= PREVIEW_MAX_MS || card.classList.contains(CLASS_PREVIEW)))) {
-      previewEpisode = null; hideCurtain(); return;
-    }
-    if (!previewEpisode || (previewEpisode.marker !== marker &&
-        !previewEpisode.marker.contains(marker) && !marker.contains(previewEpisode.marker))) {
-      previewEpisode = {marker, start:now};
-    }
-    if (now-previewEpisode.start >= PREVIEW_MAX_MS) { hideCurtain(); return; }
-    const r = curtainRect(marker);
-    if (!r || !document.body || typeof window.requestAnimationFrame !== "function") { hideCurtain(); return; }
-    if (!previewCurtain) {
-      previewCurtain = document.createElement("div");
-      previewCurtain.id = PREVIEW_ID;
-      previewCurtain.setAttribute("aria-hidden", "true");
-      document.body.appendChild(previewCurtain);
-    }
-    Object.assign(previewCurtain.style, {display:"block", left:r.left+"px", top:r.top+"px",
-      width:r.width+"px", height:r.height+"px"});
-    previewVisible++;
+  function executeBuffered(plan, kind, now) {
+    const {scroller, skipped, target}=plan;
+    const first=skipped[0];
+    const failed=failedBuffered.get(first.card);
+    if (failed && failed.marker===first.marker && now-failed.at<1500) return false;
+    const mapped=reelRoot(first.marker);
+    const isFallback=!mapped;
+    const doc=scroller===document.scrollingElement || scroller===document.documentElement;
+    const top=doc?0:scroller.getBoundingClientRect().top+(scroller.clientTop||0);
+    const viewport=scroller.clientHeight||window.innerHeight;
+    const items=skipped.map(item=>({card:item.card,marker:item.marker,key:rootKey(item.card),
+      distance:item.card.getBoundingClientRect().bottom-top}));
+    if (!items.length) return false;
+    pendingBuffered={scroller, target, skipped:items, scroll:scroller.scrollTop, viewport, at:now, fallback:isFallback};
+    if (!alignCard(scroller,target)) { pendingBuffered=null; return false; }
+    if (isFallback) fallbackAttempts++;
+    aheadCheckedTotal += Math.max(0,skipped.length-1);
+    lastScroll=now;
+    // A prior, unclaimed native action for this card is now obsolete.
+    fallbackEpisode=null;
+    finishBuffered(kind,now);
+    scheduleFast();
+    return true;
+  }
+  // Know the next clean destination ahead of the user's swipe. Do not
+  // intercept touchmove, cancel default events or change snap CSS. At release
+  // we may finish an already-started upward gesture at that exact slot, but
+  // only when the cached contiguous path contains confirmed KI cards alone.
+  function startManualGesture(event) {
+    const b=buffer, point=event.touches && event.touches.length===1 ? event.touches[0] : null;
+    gestureGeneration++;
+    manualGesture=null;
+    if (!point || !b || b.slots[0].marker || !b.slots[1] || !b.slots[1].marker ||
+        !b.slots.slice(2).some(s=>!s.marker)) return;
+    manualGesture={b, x:point.clientX, y:point.clientY, scroll:b.scroller.scrollTop,
+      generation:gestureGeneration, at:Date.now()};
+  }
+  function releaseManualGesture(event) {
+    const g=manualGesture;
+    manualGesture=null;
+    const point=event.changedTouches && event.changedTouches.length===1 ? event.changedTouches[0] : null;
+    if (!g || !point || event.type==="touchcancel") return;
+    const dy=g.y-point.clientY, dx=Math.abs(g.x-point.clientX);
+    if (dy<window.innerHeight*.12 || dx>dy*.60 || Date.now()-g.at>2400) return;
+    window.setTimeout(()=>earlyAdvance(g,Date.now()),75);
+  }
+  function earlyAdvance(g, now) {
+    if (g.generation!==gestureGeneration || touching || !aiEnabled ||
+        !advanceAllowed || pendingBuffered || pendingMappedAI ||
+        now-g.at>2800 || now-lastScroll<AI_COOLDOWN ||
+        mode()!=="reels" || (typeof document.visibilityState==="string" && document.visibilityState!=="visible")) return;
+    const b=g.b, origin=b.slots[0], first=b.slots[1];
+    // The browser must already have scrolled forward in response to the
+    // real gesture. A tap/aborted drag never triggers this navigation.
+    const h=b.scroller.clientHeight||window.innerHeight;
+    if (b.scroller.scrollTop-g.scroll < h*.12 ||
+        contiguousNext(origin.card,b.scroller)!==first.card ||
+        bufferedMarker(origin.card,markerCache.ai)) return;
+    const plan=bufferPlan(b,1);
+    if (!plan || b.slots[plan.end].marker || bufferedMarker(plan.target,markerCache.ai)) return;
+    const actual=currentSnap();
+    if (!actual || actual.scroller!==b.scroller) return;
+    const index=b.slots.findIndex(slot=>slot.card===actual.card);
+    if (index<0 || index>=plan.end) return;
+    // We have already moved towards the marked region; complete precisely
+    // at the first non-marked slot before those intermediate cards settle.
+    if (executeBuffered(plan,"reels",now)) { earlyHopCount++; buffer=null; }
   }
   // Small incremental search at mutations: do not wait for the batched
   // full collector when a newly loaded disclosure appears. Cap work per
   // frame even when React inserts a large subtree.
-  function collectPreviewMutations(records) {
+  function collectFastMutations(records) {
     if (typeof document.createTreeWalker !== "function" || typeof NodeFilter === "undefined") return;
     const known = new Set(markerCache.ai);
     let budget = 112;
@@ -715,7 +787,7 @@
       for (const node of [...(record.addedNodes || [])].slice(0, 10)) {
         if (budget <= 0) break;
         if (node.nodeType === 3) { inspect(node.parentElement); continue; }
-        if (node.nodeType !== 1 || node.id === PREVIEW_ID) continue;
+        if (node.nodeType !== 1) continue;
         inspect(node);
         const walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
         let child;
@@ -735,25 +807,40 @@
     }
     markerCache.ai = [...known].filter(marker => marker.isConnected !== false).slice(0, 192);
   }
-  function schedulePreview(records) {
-    if (!aiEnabled || typeof window.requestAnimationFrame !== "function") return;
-    if (records && previewMutations.length < 32) previewMutations.push(...records.slice(0, 32-previewMutations.length));
-    if (previewFrame) return;
-    previewFrame = window.requestAnimationFrame(() => {
-      previewFrame = 0;
-      const now = Date.now();
-      const pending = previewMutations; previewMutations = [];
-      if (mode() !== "reels" || !aiEnabled) { clearPreviews(); return; }
-      // Do the preview work at most ~20 times/second, including mutation
-      // bursts and scrolling. Retry once the interval has passed.
-      if (now-lastPreview < 50) {
-        if (pending.length) previewMutations = pending.concat(previewMutations).slice(0,32);
-        window.setTimeout(() => schedulePreview(), 50-(now-lastPreview));
-        return;
-      }
-      if (pending.length) collectPreviewMutations(pending);
-      updatePreview(now);
-    });
+  function fastCheck() {
+    const now=Date.now();
+    // Never walk the DOM while the finger is down or inertial scrolling
+    // is still occurring. Only one lightweight check after it settles.
+    if (touching || now-lastScrollEvent<SCROLL_SETTLE_MS || now<manualUntil) {
+      if (!touching) scheduleFast();
+      return;
+    }
+    if (!aiEnabled || mode() !== "reels") { clearBuffer(); return; }
+    lastFast=now;
+    const pending=fastMutations; fastMutations=[];
+    if (pending.length) collectFastMutations(pending);
+    const busy=finishBuffered("reels",now);
+    if (busy || pendingMappedAI) { scheduleFast(); return; }
+    buildBuffer();
+    if (tryBufferedHop("reels",now)) return;
+    // Unknown Instagram layouts use a single verified native gesture.
+    // Avoid competing with a mapped ad or a mapped Reel's regular skip.
+    const mappedCurrent=[...activeRoots].some(visibleReel);
+    if (!mappedCurrent && !pendingBuffered)
+      aiInspection.visible=processFallback(markerCache.ai.slice(0,192),"reels",false);
+  }
+  function scheduleFast(records) {
+    if (!aiEnabled) return;
+    if (records && fastMutations.length<32)
+      fastMutations.push(...records.slice(0,32-fastMutations.length));
+    if (fastTimer || touching) return;
+    const now=Date.now();
+    const delay=Math.max(65, SCROLL_SETTLE_MS-(now-lastScrollEvent),
+      manualUntil-now, 150-(now-lastFast));
+    fastTimer=window.setTimeout(()=>{
+      fastTimer=0;
+      try { fastCheck(); } catch (_) { /* preserve the site's native scroll */ }
+    },delay);
   }
   function alignCard(scroller, card) {
     const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
@@ -774,9 +861,12 @@
     // Scroll to a real card's alignment point, not an estimated page height.
     // CSS snap will settle the site at its own position.
     if (typeof scroller.scrollBy === "function")
-      scroller.scrollBy({ top: delta, left: 0, behavior: "auto" });
+      {
+        try { scroller.scrollBy({ top: delta, left: 0, behavior: "instant" }); }
+        catch (_) { scroller.scrollBy({ top: delta, left: 0, behavior: "auto" }); }
+      }
     else if (typeof card.scrollIntoView === "function")
-      card.scrollIntoView({ block: mode, inline: "nearest", behavior: "auto" });
+      card.scrollIntoView({ block: mode, inline: "nearest", behavior: "instant" });
     return true;
   }
   function precheckNext(candidates, next) {
@@ -785,6 +875,7 @@
   }
   function processFallback(candidates, kind, mappedCurrent) {
     if (!aiEnabled || kind !== "reels") { fallbackEpisode = null; nextKnownAI = 0; return 0; }
+    if (pendingBuffered) return 0;
     const visible = candidates.map(visibleDisclosure).filter(Boolean);
     // Prefer real hit-tested text and the compact lower-screen chip.
     visible.sort((a, b) => Number(b.hit) - Number(a.hit) || b.y - a.y || a.area - b.area);
@@ -813,11 +904,12 @@
     if (mappedCurrent) ep.request = 0;
     if (mappedCurrent || !advanceAllowed || touching || now < manualUntil ||
         (typeof document.visibilityState === "string" && document.visibilityState !== "visible") ||
-        now - lastScroll < 950 || ep.attempts >= 2 || ep.nativeTried || ep.request) return visible.length;
+        now - lastScroll < AI_COOLDOWN || ep.attempts >= 2 || ep.nativeTried || ep.request) return visible.length;
     if (!ep.triedScroll) {
       ep.triedScroll = true;
       const target = snapshot.scroller;
-      const next = nextSnapCard(selected.marker, target);
+      const current = target ? snapCardFor(selected.marker,target) : null;
+      const next = current ? contiguousNext(current,target) : null;
       if (target && next && target.scrollHeight - target.clientHeight - target.scrollTop > 12) {
         ep.snapshot = snapshot;
         ep.plannedStep = 0;
@@ -839,7 +931,7 @@
   }
   function claimAiSwipe(token) {
     const ep = fallbackEpisode;
-    if (!aiEnabled || !advanceAllowed || mode() !== "reels" || touching ||
+    if (!aiEnabled || !advanceAllowed || pendingBuffered || mode() !== "reels" || touching ||
         Date.now() < manualUntil || !ep || ep.request !== token || ep.attempts >= 2 || ep.nativeTried ||
         !visibleDisclosure(ep.marker)) return false;
     const current = viewSnapshot(ep.marker);
@@ -920,13 +1012,13 @@
     if (touching && started - touchStarted > 4000) touching = false;
     // Don't do layout-heavy scanning during a real swipe or its inertial
     // scroll. Abort only scheduled work; preserve immediate settings/route checks.
-    if (!force && (touching || started - lastScrollEvent < 170)) { schedule(); return; }
+    if (!force && (touching || started - lastScrollEvent < SCROLL_SETTLE_MS)) { schedule(); return; }
     lastScan = started;
     scanVideoCounts = new WeakMap();
     if (location.pathname !== route) {
       for (const root of activeRoots) clearAd(root);
       activeRoots.clear();
-      clearPreviews();
+      clearBuffer();
       route = location.pathname;
       cacheDirty = true;
       force = true;
@@ -944,6 +1036,7 @@
       cacheDirty = false;
       updateNav(kind);
     }
+    finishBuffered(kind,started);
     finishMappedAI(kind);
     const next = new Map();
     const inspection = { candidates: 0, mapped: 0, unresolved: 0, hidden: 0, visible: 0 };
@@ -1005,19 +1098,19 @@
     for (const root of activeRoots) if (!next.has(root)) clearAd(root);
     for (const [root, reasons] of next) mark(root, kind, reasons);
     activeRoots = new Set(next.keys());
-    preparePreviews(kind, mappedMarkers, unresolved);
-    if (aiEnabled && kind === "reels") updatePreview(started);
-    const scrollAt = lastScroll;
+    if (aiEnabled && kind === "reels") buildBuffer();
+    else clearBuffer();
+    const grouped=tryBufferedHop(kind,started);
     const current = kind === "reels" ? [...activeRoots].find(visibleReel) : null;
-    let currentHandled = !!current;
-    if (current && advanceAllowed && !touching && Date.now() >= manualUntil) {
+    let currentHandled = !!current || grouped || !!pendingBuffered;
+    if (!grouped && !pendingBuffered && current && advanceAllowed && !touching && Date.now() >= manualUntil) {
       // Prefer a definite next card. When the current card was mapped but
       // its successor is not identifiable, allow the same exact visible
       // badge to request a single native gesture, never a guessed offset.
       const old = lastScroll;
       skip(current);
       if (current.classList.contains(CLASS_AI_REEL) && !current.classList.contains(CLASS_REEL) &&
-          !pendingMappedAI && old === lastScroll && Date.now() - lastScroll >= 950) {
+          !pendingMappedAI && old === lastScroll && Date.now() - lastScroll >= AI_COOLDOWN) {
         const list = mappedMarkers.get(current);
         if (list && list.length) {
           unresolved.push(...list);
@@ -1025,18 +1118,16 @@
         }
       }
     }
-    inspection.visible = processFallback(unresolved, kind, currentHandled);
-    // Clear a detached curtain on a synchronous hop before painting the
-    // next ordinary Reel. Scroll/DOM events handle asynchronous movement.
-    if (lastScroll !== scrollAt && aiEnabled && kind === "reels") updatePreview();
-    else schedulePreview();
+    inspection.visible = grouped || pendingBuffered ? 0 :
+      processFallback(unresolved, kind, currentHandled);
+    if (aiEnabled && kind === "reels" && pendingBuffered) scheduleFast();
     aiInspection = inspection;
     lastScanMs = Math.max(0, Math.min(100000, Date.now() - started));
   }
   function schedule() {
     if (scheduled) return;
     const now = Date.now();
-    const delay = Math.max(260, 560 - (now - lastScan), 190 - (now - lastScrollEvent));
+    const delay = Math.max(260, 560 - (now - lastScan), SCROLL_SETTLE_MS - (now - lastScrollEvent));
     scheduled = window.setTimeout(() => {
       scheduled = 0;
       try { scan(false); } catch (_) { /* fail open; keep the web page usable */ }
@@ -1055,36 +1146,44 @@
     hideMenus = newMenus;
     advanceAllowed = newAdvance;
     if (!advanceAllowed && fallbackEpisode) fallbackEpisode.request = 0;
-    if (!aiEnabled) { pendingMappedAI = null; clearPreviews(); }
+    if (!aiEnabled) { pendingMappedAI = null; clearBuffer(); }
     if (filtersChanged) {
       cacheDirty = true;
       scan();
-    } else if (advanceChanged) schedule();
+    } else if (advanceChanged) { scheduleFast(); schedule(); }
   }
   function report() {
     return { version: 1, session, count, aiCount, skipCount, mode: mode(), authVisible: authVisible(), active: enabled, aiActive: aiEnabled, hidden: activeRoots.size,
       aiCandidates: aiInspection.candidates, aiMapped: aiInspection.mapped, aiUnresolved: aiInspection.unresolved, aiHidden: aiInspection.hidden,
       aiVisible: aiInspection.visible, aiFallbackAttempts: fallbackAttempts, aiFallbackSuccess: fallbackSuccess, aiNextKnown: aheadCheckedTotal,
-      aiSwipeRequest: aiEnabled && advanceAllowed && fallbackEpisode ? fallbackEpisode.request : 0,
-      scanMs: lastScanMs, aiPreviewPrepared: previewCards.size, aiPreviewVisible: previewVisible };
+      aiSwipeRequest: aiEnabled && advanceAllowed && !pendingBuffered && fallbackEpisode ? fallbackEpisode.request : 0,
+      scanMs: lastScanMs, aiBuffered: buffer ? Math.max(0,buffer.slots.length-1) : 0,
+      aiBufferedMarked: buffer ? buffer.slots.slice(1).filter(s=>s.marker).length : 0,
+      aiNextReady: buffer ? Math.max(0,buffer.slots.findIndex((s,i)=>i>0 && !s.marker)) : 0,
+      aiEarlyHops: earlyHopCount };
   }
   function start() {
     if (observer) return;
-    observer = new MutationObserver(records => { cacheDirty = true; schedulePreview(records); schedule(); });
+    observer = new MutationObserver(records => { cacheDirty = true; scheduleFast(records); schedule(); });
     observer.observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
       attributeFilter: ["aria-label", "title", "data-testid", "data-ad", "data-sponsored", "data-ai-generated", "src", "href", "type", "autocomplete", "name", "hidden"]
     });
     window.addEventListener("scroll", () => {
       lastScrollEvent = Date.now();
-      // Detached curtain should not remain on an ordinary Reel during
-      // inertial movement. Prepared card covers move with the cards.
-      if (previewEpisode && !visibleDisclosure(previewEpisode.marker)) hideCurtain();
-      schedulePreview(); schedule();
+      scheduleFast(); schedule();
     }, { passive: true, capture: true });
-    window.addEventListener("popstate", () => { clearPreviews(); schedule(); });
-    window.addEventListener("touchstart", () => { touching = true; touchStarted = Date.now(); manualUntil = touchStarted + 700; }, { passive: true, capture: true });
-    const touchEnd = () => { touching = false; manualUntil = Date.now() + 700; schedule(); };
+    window.addEventListener("scrollend", () => { scheduleFast(); }, { passive: true, capture: true });
+    window.addEventListener("popstate", () => { clearBuffer(); schedule(); });
+    window.addEventListener("touchstart", event => {
+      startManualGesture(event);
+      touching = true; touchStarted = Date.now(); manualUntil = touchStarted + TOUCH_SETTLE_MS;
+    }, { passive: true, capture: true });
+    const touchEnd = event => {
+      releaseManualGesture(event);
+      touching = false; manualUntil = Date.now() + TOUCH_SETTLE_MS;
+      scheduleFast(); schedule();
+    };
     window.addEventListener("touchend", touchEnd, { passive: true, capture: true });
     window.addEventListener("touchcancel", touchEnd, { passive: true, capture: true });
     // Stop an automatically restarted hidden video.
