@@ -427,6 +427,65 @@ async function run() {
       assert(Math.abs(offset)<3);
       assert.equal((await report()).aiSwipeRequest,0);
     });
+    await test("Three preloaded KI cards are covered before arrival without touching the ordinary current card", async () => {
+      await load("/reels/", "<main id='scroller'>"+reel("normal","Creator")+
+        viewportCard("ki1",true)+viewportCard("ki2",true)+viewportCard("ki3",true)+"</main>",
+        {enabled:false,aiEnabled:true,advanceAllowed:false});
+      assert.equal((await report()).aiPreviewPrepared,3);
+      assert.equal((await report()).aiPreviewVisible,0);
+      assert.equal(await has("normal","rb-v1-ai-preview"),false);
+      for (const id of ["ki1","ki2","ki3"]) {
+        assert.equal(await has(id,"rb-v1-ai-preview"),true);
+        const st=await page.locator("#"+id).evaluate(e=>({h:e.getBoundingClientRect().height,
+          pointer:getComputedStyle(e).pointerEvents, cover:getComputedStyle(e,"::after").backgroundColor,
+          coverPointer:getComputedStyle(e,"::after").pointerEvents}));
+        assert.equal(st.h,720);
+        assert.equal(st.pointer,"auto");
+        assert.equal(st.cover,"rgb(8, 10, 11)");
+        assert.equal(st.coverPointer,"none");
+      }
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),0);
+    });
+    await test("Unmapped visible KI label is curtained before the next full scan and released on recycle", async () => {
+      await load("/reels/", "<main><div style='height:720px;position:relative'><span id='badge' style='position:absolute;bottom:32px;left:30px'>Creator</span></div></main>",
+        {enabled:false,aiEnabled:true,advanceAllowed:false});
+      await page.locator("#badge").evaluate(e=>e.textContent="KI-innhold");
+      await page.waitForFunction(()=>document.getElementById("rb-v1-ai-curtain")?.style.display==="block",null,{timeout:1000});
+      assert((await report()).aiPreviewVisible>=1);
+      const cover=await page.locator("#rb-v1-ai-curtain").evaluate(e=>({ptr:getComputedStyle(e).pointerEvents,h:e.getBoundingClientRect().height}));
+      assert.equal(cover.ptr,"none"); assert(cover.h>=400);
+      assert.equal(await page.evaluate(()=>document.elementFromPoint(195,360).id),"");
+      await page.locator("#badge").evaluate(e=>e.textContent="Vanlig");
+      await page.waitForFunction(()=>document.getElementById("rb-v1-ai-curtain")?.style.display==="none",null,{timeout:1000});
+      assert.equal((await report()).aiPreviewVisible,0);
+    });
+    await test("Mapped preview is restored promptly when card loses its disclosure", async () => {
+      await load("/reels/", "<main>"+reel("ki1","Creator","<span id='badge'>KI-innhold</span>")+reel("normal","Creator")+"</main>",{enabled:false,aiEnabled:true,advanceAllowed:false});
+      assert.equal(await has("ki1","rb-v1-ai-preview"),true);
+      const before=await page.locator("#ki1").evaluate(e=>e.getBoundingClientRect().height);
+      await page.locator("#badge").evaluate(e=>e.textContent="Vanlig");
+      await page.waitForFunction(()=>!document.getElementById("ki1").classList.contains("rb-v1-ai-preview"),null,{timeout:1000});
+      assert.equal(await page.locator("#ki1").evaluate(e=>e.getBoundingClientRect().height),before);
+      assert.equal(await has("normal","rb-v1-ai-preview"),false);
+    });
+    await test("Preview overlay fails open when remaining on one KI Reel without a successor", async () => {
+      await load("/reels/", "<main><div style='height:720px;position:relative'><span style='position:absolute;bottom:32px;left:30px'>KI-innhold</span></div></main>",{enabled:false,aiEnabled:true,advanceAllowed:false});
+      await page.waitForFunction(()=>document.getElementById("rb-v1-ai-curtain")?.style.display==="block");
+      await page.waitForFunction(()=>document.getElementById("rb-v1-ai-curtain")?.style.display==="none",null,{timeout:4200});
+      assert.equal((await report()).aiPreviewVisible,0);
+    });
+    await test("Prepared masks and detached curtain never persist into authentication or when disabled", async () => {
+      await load("/reels/", "<main>"+viewportCard("ki1",true)+viewportCard("normal",false)+"</main>",{enabled:false,aiEnabled:true,advanceAllowed:false});
+      assert.equal(await has("ki1","rb-v1-ai-preview"),true);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:false}));
+      assert.equal(await has("ki1","rb-v1-ai-preview"),false);
+      assert.equal((await report()).aiPreviewPrepared,0);
+      await page.evaluate(()=>window.__reelsBrowserV1.configure({aiEnabled:true}));
+      assert.equal(await has("ki1","rb-v1-ai-preview"),true);
+      await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend","<div role='dialog' style='position:fixed;inset:0'><input type='password'></div>"));
+      await page.waitForFunction(()=>!document.getElementById("ki1").classList.contains("rb-v1-ai-preview"),null,{timeout:1000});
+      assert.equal((await report()).aiPreviewVisible,0);
+    });
     assert.deepEqual(errors, []);
     assert.deepEqual(failures, [], "Browser filter test failures");
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");

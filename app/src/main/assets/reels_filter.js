@@ -37,6 +37,12 @@
   const CLASS_AI_REEL = "rb-v1-reel-ai";
   const CLASS_AI_FEED = "rb-v1-feed-ai";
   const CLASS_NAV = "rb-v1-distraction";
+  const CLASS_PREVIEW = "rb-v1-ai-preview";
+  const CLASS_PREVIEW_MEDIA = "rb-v1-ai-preview-media";
+  const PREVIEW_ID = "rb-v1-ai-curtain";
+  const PREVIEW_LIMIT = 4; // Current plus the next three loaded cards.
+  const PREVIEW_MAX_MS = 2200; // Fail open if Instagram cannot advance.
+
   const session = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
   const counted = new Set();
   const aiCounted = new Set();
@@ -55,6 +61,10 @@
   let markerCache = { ad: [], ai: [] }, cacheDirty = true, lastCollect = 0, lastScan = 0;
   let scanVideoCounts = new WeakMap(), pendingMappedAI = null, lastScanMs = 0;
   let lastScrollEvent = 0;
+  const previewCards = new Map();
+  let previewCurtain = null, previewEpisode = null, previewFrame = 0;
+  let previewMutations = [], lastPreview = 0, previewVisible = 0;
+
   const fallbackCounted = new Set();
   // The diagnostic report exports only counts, never page text or post IDs.
 
@@ -87,7 +97,13 @@
     style.textContent =
       "." + CLASS_REEL + "{visibility:hidden!important;pointer-events:none!important;}" +
       "." + CLASS_FEED + ",." + CLASS_AI_FEED + "{display:none!important;}" +
-      "." + CLASS_NAV + "{display:none!important;}";
+      "." + CLASS_NAV + "{display:none!important;}" +
+      // A positioned, verified card receives a purely visual cover. No
+      // display/visibility/pointer changes; video and snap geometry survive.
+      "." + CLASS_PREVIEW + "::after{content:''!important;position:absolute!important;inset:0!important;background:#080a0b!important;z-index:2147483646!important;pointer-events:none!important;}" +
+      "." + CLASS_PREVIEW_MEDIA + " video,." + CLASS_PREVIEW_MEDIA + " canvas,." + CLASS_PREVIEW_MEDIA + " img{filter:brightness(0)!important;}" +
+      "#" + PREVIEW_ID + "{position:fixed!important;z-index:2147483647!important;pointer-events:none!important;background:#080a0b!important;margin:0!important;padding:0!important;border:0!important;}";
+
     (document.head || document.documentElement).appendChild(style);
   }
   function hasExplicitFlag(el) {
@@ -524,13 +540,17 @@
     return r.height >= viewport * .55 && r.height <= viewport * 1.45 &&
       r.width >= window.innerWidth * .45;
   }
-  function nextSnapCard(marker, scroller) {
+  function snapCardFor(marker, scroller) {
     if (!scroller || !scroller.contains(marker)) return null;
     let current = marker;
     for (let i = 0; current && current !== scroller && i < 15; i++, current = current.parentElement) {
       if (isSnapCard(current, scroller)) break;
     }
-    if (!current || current === scroller || !isSnapCard(current, scroller)) return null;
+    return current && current !== scroller && isSnapCard(current, scroller) ? current : null;
+  }
+  function nextSnapCard(marker, scroller) {
+    const current = snapCardFor(marker, scroller);
+    if (!current) return null;
     let candidate = current.nextElementSibling;
     for (let i = 0; candidate && i < 6; i++, candidate = candidate.nextElementSibling) {
       if (isSnapCard(candidate, scroller)) return candidate;
@@ -539,6 +559,201 @@
         if (isSnapCard(child, scroller)) return child;
     }
     return null;
+  }
+  // Local preview buffer: only disclosure state and DOM references, never
+  // downloads, video data, cookies or undisplayed server responses.
+  function removePreviewCard(card) {
+    card.classList.remove(CLASS_PREVIEW, CLASS_PREVIEW_MEDIA);
+  }
+  function hideCurtain() {
+    if (previewCurtain) previewCurtain.style.display = "none";
+  }
+  function clearPreviews() {
+    for (const card of previewCards.keys()) removePreviewCard(card);
+    previewCards.clear();
+    previewEpisode = null;
+    previewVisible = 0;
+    hideCurtain();
+  }
+  function preparePreviews(kind, mapped, unresolved) {
+    if (!aiEnabled || kind !== "reels") { clearPreviews(); return; }
+    const next = new Map();
+    const h = window.innerHeight;
+    const consider = (card, marker) => {
+      if (!card || !marker || !card.contains(marker) || !aiLabel(marker) ||
+          marker.closest("p") || !compactDisclosure(marker, card)) return;
+      const r = card.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= h * 4.2 || r.height <= 0 ||
+          r.height > h * 1.45 || r.width < window.innerWidth * .45 ||
+          r.left >= window.innerWidth || r.right <= 0) return;
+      if (!next.has(card)) next.set(card, marker);
+    };
+    for (const [card, markers] of mapped)
+      for (const marker of markers) consider(card, marker);
+    // Some Reels have no video element accessible to the filter, but their
+    // actual scrolling slot may be identifiable: that is a safe cover too.
+    for (const marker of unresolved.slice(0, 64)) {
+      const box = marker.getBoundingClientRect();
+      if (box.bottom <= 0 || box.top >= h*4.2 || marker.closest("p")) continue;
+      const card = snapCardFor(marker, findScrollable(marker));
+      if (card) consider(card, marker);
+    }
+    const selected = [...next].sort((a,b) => a[0].getBoundingClientRect().top -
+      b[0].getBoundingClientRect().top).slice(0, PREVIEW_LIMIT);
+    const keep = new Set(selected.map(entry => entry[0]));
+    for (const [card] of previewCards) {
+      if (!keep.has(card)) { removePreviewCard(card); previewCards.delete(card); }
+    }
+    for (const [card, marker] of selected) {
+      const old = previewCards.get(card);
+      if (old && old.marker === marker) continue;
+      removePreviewCard(card);
+      previewCards.set(card, { marker, entered: 0 });
+    }
+  }
+  function applyPreviewCards(now) {
+    let masked = 0;
+    for (const [card, state] of previewCards) {
+      // Recycled cards must be released at the next visual check, not at
+      // the next expensive page scan.
+      if (card.isConnected === false || state.marker.isConnected === false ||
+          !card.contains(state.marker) || !aiLabel(state.marker)) {
+        removePreviewCard(card); previewCards.delete(card); continue;
+      }
+      const r = card.getBoundingClientRect();
+      const visible = r.bottom > 0 && r.top < window.innerHeight &&
+        r.right > 0 && r.left < window.innerWidth;
+      if (visible && !state.entered) state.entered = now;
+      if (!visible) state.entered = 0;
+      const mask = !state.entered || now - state.entered < PREVIEW_MAX_MS;
+      const positioned = /^(?:relative|absolute|fixed|sticky)$/.test(getComputedStyle(card).position || "");
+      card.classList.toggle(CLASS_PREVIEW, mask && positioned);
+      card.classList.toggle(CLASS_PREVIEW_MEDIA, mask && !positioned);
+      if (visible && mask) masked++;
+    }
+    return masked;
+  }
+  function curtainRect(marker) {
+    // Prefer the actual visible scroll slot/viewport, not the Android
+    // screen. Keep the browser navigation and all gestures operable.
+    const scroller = fallbackScroller(marker);
+    const media = viewportMedia();
+    const main = marker.closest('main,[role="main"]');
+    const doc = document.documentElement;
+    const safeCard = scroller ? snapCardFor(marker, scroller) : null;
+    const target = safeCard || (scroller && scroller !== doc && scroller !== document.scrollingElement
+      ? scroller : (main || media));
+    const r = target ? target.getBoundingClientRect() :
+      {left:0, top:0, right:window.innerWidth, bottom:window.innerHeight};
+    let left = Math.max(0, r.left), top = Math.max(0, r.top);
+    let right = Math.min(window.innerWidth, r.right), bottom = Math.min(window.innerHeight, r.bottom);
+    if (right-left < window.innerWidth*.45 || bottom-top < window.innerHeight*(safeCard ? .12 : .40)) return null;
+    for (const nav of document.querySelectorAll('nav,[role="navigation"]')) {
+      const n = nav.getBoundingClientRect();
+      if (n.top > window.innerHeight*.65 && n.top < bottom && n.bottom >= bottom-4 &&
+          n.width >= window.innerWidth*.6 && n.height < window.innerHeight*.25) bottom = n.top;
+    }
+    return {left, top, width:right-left, height:bottom-top};
+  }
+  function updatePreview(now = Date.now()) {
+    // The inexpensive preview pass does not walk the page or scroll it.
+    if (!aiEnabled || mode() !== "reels") { clearPreviews(); return; }
+    lastPreview = now;
+    previewVisible = applyPreviewCards(now);
+    // Unmapped attribution overlays cannot safely be attached to a card.
+    // A hit-tested visible exact label enables a temporary pointer-through
+    // curtain; it disappears as soon as that label leaves the viewport.
+    let chosen = null;
+    for (const marker of markerCache.ai.slice(0, 128)) {
+      if (marker.isConnected === false) continue;
+      const r = marker.getBoundingClientRect();
+      if (r.top >= window.innerHeight || r.bottom <= 0 || r.right <= 0 ||
+          r.left >= window.innerWidth) continue;
+      const visible = visibleDisclosure(marker);
+      if (visible && (!chosen || visible.y > chosen.y)) chosen = visible;
+    }
+    if (!chosen) { previewEpisode = null; hideCurtain(); return; }
+    const marker = chosen.marker;
+    if ([...previewCards].some(([card, state]) =>
+      card.contains(marker) && state.entered &&
+      (now-state.entered >= PREVIEW_MAX_MS || card.classList.contains(CLASS_PREVIEW)))) {
+      previewEpisode = null; hideCurtain(); return;
+    }
+    if (!previewEpisode || (previewEpisode.marker !== marker &&
+        !previewEpisode.marker.contains(marker) && !marker.contains(previewEpisode.marker))) {
+      previewEpisode = {marker, start:now};
+    }
+    if (now-previewEpisode.start >= PREVIEW_MAX_MS) { hideCurtain(); return; }
+    const r = curtainRect(marker);
+    if (!r || !document.body || typeof window.requestAnimationFrame !== "function") { hideCurtain(); return; }
+    if (!previewCurtain) {
+      previewCurtain = document.createElement("div");
+      previewCurtain.id = PREVIEW_ID;
+      previewCurtain.setAttribute("aria-hidden", "true");
+      document.body.appendChild(previewCurtain);
+    }
+    Object.assign(previewCurtain.style, {display:"block", left:r.left+"px", top:r.top+"px",
+      width:r.width+"px", height:r.height+"px"});
+    previewVisible++;
+  }
+  // Small incremental search at mutations: do not wait for the batched
+  // full collector when a newly loaded disclosure appears. Cap work per
+  // frame even when React inserts a large subtree.
+  function collectPreviewMutations(records) {
+    if (typeof document.createTreeWalker !== "function" || typeof NodeFilter === "undefined") return;
+    const known = new Set(markerCache.ai);
+    let budget = 112;
+    function inspect(element) {
+      for (let ex=element, i=0; ex && i<3 && budget>0; ex=ex.parentElement, i++) {
+        budget--;
+        if (ex.isConnected !== false && !known.has(ex) && aiLabel(ex)) known.add(ex);
+      }
+    }
+    for (const record of records) {
+      if (budget <= 0) break;
+      inspect(record.target.nodeType === 1 ? record.target : record.target.parentElement);
+      for (const node of [...(record.addedNodes || [])].slice(0, 10)) {
+        if (budget <= 0) break;
+        if (node.nodeType === 3) { inspect(node.parentElement); continue; }
+        if (node.nodeType !== 1 || node.id === PREVIEW_ID) continue;
+        inspect(node);
+        const walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+        let child;
+        while (budget > 0 && (child=walk.nextNode())) {
+          if (child.nodeType === 3) {
+            if (child.nodeValue && child.nodeValue.length < 150 &&
+                /ai|ki|ia|innhold|info|content|made|laget|generated|generert/i.test(child.nodeValue))
+              inspect(child.parentElement);
+            else budget--;
+          } else {
+            budget--;
+            if (aiFlag(child) || aiTestId(child) || labelPhrase(child.getAttribute("aria-label")) ||
+                labelPhrase(child.getAttribute("title"))) inspect(child);
+          }
+        }
+      }
+    }
+    markerCache.ai = [...known].filter(marker => marker.isConnected !== false).slice(0, 192);
+  }
+  function schedulePreview(records) {
+    if (!aiEnabled || typeof window.requestAnimationFrame !== "function") return;
+    if (records && previewMutations.length < 32) previewMutations.push(...records.slice(0, 32-previewMutations.length));
+    if (previewFrame) return;
+    previewFrame = window.requestAnimationFrame(() => {
+      previewFrame = 0;
+      const now = Date.now();
+      const pending = previewMutations; previewMutations = [];
+      if (mode() !== "reels" || !aiEnabled) { clearPreviews(); return; }
+      // Do the preview work at most ~20 times/second, including mutation
+      // bursts and scrolling. Retry once the interval has passed.
+      if (now-lastPreview < 50) {
+        if (pending.length) previewMutations = pending.concat(previewMutations).slice(0,32);
+        window.setTimeout(() => schedulePreview(), 50-(now-lastPreview));
+        return;
+      }
+      if (pending.length) collectPreviewMutations(pending);
+      updatePreview(now);
+    });
   }
   function alignCard(scroller, card) {
     const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
@@ -711,6 +926,7 @@
     if (location.pathname !== route) {
       for (const root of activeRoots) clearAd(root);
       activeRoots.clear();
+      clearPreviews();
       route = location.pathname;
       cacheDirty = true;
       force = true;
@@ -789,6 +1005,9 @@
     for (const root of activeRoots) if (!next.has(root)) clearAd(root);
     for (const [root, reasons] of next) mark(root, kind, reasons);
     activeRoots = new Set(next.keys());
+    preparePreviews(kind, mappedMarkers, unresolved);
+    if (aiEnabled && kind === "reels") updatePreview(started);
+    const scrollAt = lastScroll;
     const current = kind === "reels" ? [...activeRoots].find(visibleReel) : null;
     let currentHandled = !!current;
     if (current && advanceAllowed && !touching && Date.now() >= manualUntil) {
@@ -807,6 +1026,10 @@
       }
     }
     inspection.visible = processFallback(unresolved, kind, currentHandled);
+    // Clear a detached curtain on a synchronous hop before painting the
+    // next ordinary Reel. Scroll/DOM events handle asynchronous movement.
+    if (lastScroll !== scrollAt && aiEnabled && kind === "reels") updatePreview();
+    else schedulePreview();
     aiInspection = inspection;
     lastScanMs = Math.max(0, Math.min(100000, Date.now() - started));
   }
@@ -832,7 +1055,7 @@
     hideMenus = newMenus;
     advanceAllowed = newAdvance;
     if (!advanceAllowed && fallbackEpisode) fallbackEpisode.request = 0;
-    if (!aiEnabled) pendingMappedAI = null;
+    if (!aiEnabled) { pendingMappedAI = null; clearPreviews(); }
     if (filtersChanged) {
       cacheDirty = true;
       scan();
@@ -843,17 +1066,23 @@
       aiCandidates: aiInspection.candidates, aiMapped: aiInspection.mapped, aiUnresolved: aiInspection.unresolved, aiHidden: aiInspection.hidden,
       aiVisible: aiInspection.visible, aiFallbackAttempts: fallbackAttempts, aiFallbackSuccess: fallbackSuccess, aiNextKnown: aheadCheckedTotal,
       aiSwipeRequest: aiEnabled && advanceAllowed && fallbackEpisode ? fallbackEpisode.request : 0,
-      scanMs: lastScanMs };
+      scanMs: lastScanMs, aiPreviewPrepared: previewCards.size, aiPreviewVisible: previewVisible };
   }
   function start() {
     if (observer) return;
-    observer = new MutationObserver(() => { cacheDirty = true; schedule(); });
+    observer = new MutationObserver(records => { cacheDirty = true; schedulePreview(records); schedule(); });
     observer.observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
       attributeFilter: ["aria-label", "title", "data-testid", "data-ad", "data-sponsored", "data-ai-generated", "src", "href", "type", "autocomplete", "name", "hidden"]
     });
-    window.addEventListener("scroll", () => { lastScrollEvent = Date.now(); schedule(); }, { passive: true, capture: true });
-    window.addEventListener("popstate", schedule);
+    window.addEventListener("scroll", () => {
+      lastScrollEvent = Date.now();
+      // Detached curtain should not remain on an ordinary Reel during
+      // inertial movement. Prepared card covers move with the cards.
+      if (previewEpisode && !visibleDisclosure(previewEpisode.marker)) hideCurtain();
+      schedulePreview(); schedule();
+    }, { passive: true, capture: true });
+    window.addEventListener("popstate", () => { clearPreviews(); schedule(); });
     window.addEventListener("touchstart", () => { touching = true; touchStarted = Date.now(); manualUntil = touchStarted + 700; }, { passive: true, capture: true });
     const touchEnd = () => { touching = false; manualUntil = Date.now() + 700; schedule(); };
     window.addEventListener("touchend", touchEnd, { passive: true, capture: true });

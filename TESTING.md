@@ -1,4 +1,4 @@
-# Testplan · 0.1.6
+# Testplan · 0.1.7
 
 ## Utført i dette utviklingsmiljøet
 
@@ -9,7 +9,7 @@
 
 ## Ikke utført
 
-- Førti Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
+- Førtifem Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
 - Kotlin/Android-kompilering og Android lint: ikke utført; Gradle og Android SDK manglet lokalt.
 - APK-signering/installasjon, innlogging, persistering av cookies, live annonser, og fullskjerm på en Android-telefon: ikke testet.
 
@@ -72,3 +72,9 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 - La et KI-hopp fullføres. Sveip manuelt til flere ordinære Reels; de skal ikke skjules, pauses eller utløse et automatisert hopp.
 - La flere påfølgende KI-Reels bli oppdaget; ett enkelt hopp skal fullføres før neste. Uvirksomt reservesveip gjentas ikke på samme Reel.
 - Test at hver Reel stopper som ett helt kort, også når videokortet er lavere enn WebView på grunn av Instagram-navigasjonen. Test med mange forhåndslastede elementer og se på siste filterrunde i KI-diagnose. Reelle ytelsesegenskaper og native sveip må testes på telefon.
+
+## 0.1.7: Forberedte KI-kort og visuell skjerming
+
+- Se en ordinær Reel med flere etterfølgende KI-merkede kort. Forberedte kort skal skjermes uten geometriendring eller håndterte berøringer.
+- La et frittstående KI-merke bli synlig. Midlertidig visuell skjerming skal fjernes ved hopp, resirkulering, avslag av filteret eller autentisering. Hvis hoppet ikke lykkes, skal skjermingen oppheves.
+- Verifiser respons, faktisk videovisning, og fullskjerm på Android. Syntetiske nettlesertester bekrefter DOM-oppførsel, ikke levende Instagram-video eller enhetsytelse.
