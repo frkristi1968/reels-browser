@@ -66,7 +66,7 @@
   let viewportDirty = false, viewportAt = 0, resizeAnchor = null;
   let fullscreenMode = false, nativeViewportRevision = null;
   let positionGesture = 0, lastPositionCorrection = 0, positionCorrections = 0;
-  let positionErrorPx = 0, positionSlots = 0;
+  let positionErrorPx = 0, positionSlots = 0, blockedPosition = null;
 
   let buffer = null, pendingBuffered = null;
   let fastTimer = 0, fastMutations = [], lastFast = 0;
@@ -649,6 +649,10 @@
     for (const y of [.50,.30,.70,.17,.83]) {
       const xx=v.left+v.width*.43, yy=v.top+v.height*y;
       consider(document.elementFromPoint(xx,yy));
+      if (y===.50 && found.length===1) {
+        const hit=found[0], port=scrollPort(hit.scroller);
+        if (slotOverlap(hit.card,hit.scroller)>=(port.visibleBottom-port.visibleTop)*.96) return found;
+      }
       if (!found.length && typeof document.elementsFromPoint==="function")
         for (const hit of document.elementsFromPoint(xx,yy).slice(0,5)) consider(hit);
     }
@@ -947,6 +951,7 @@
     } else return false;
     if (track && liveSlot(card,scroller)) {
       landing={...positionAnchor(card,scroller), fixes:0};
+      if (Math.abs(alignmentDelta(scroller,card))<4) rememberSlot(card,scroller);
       scheduleSettle();
     }
     return true;
@@ -958,7 +963,7 @@
   }
   function clearPosition() {
     settledAnchor=null; resizeAnchor=null; landing=null;
-    viewportDirty=false; positionErrorPx=0; positionSlots=0;
+    viewportDirty=false; positionErrorPx=0; positionSlots=0; blockedPosition=null;
   }
   function prepareViewportChange() {
     if (mode()!=="reels") { clearPosition(); return; }
@@ -970,7 +975,7 @@
           resizeAnchor=positionAnchor(current.card,current.scroller);
       }
     }
-    viewportDirty=true; viewportAt=Date.now();
+    viewportDirty=true; viewportAt=Date.now(); blockedPosition=null;
     // Old target positions are invalid after a resize: retain only the
     // identity of a previously settled card, never cached pixel offsets.
     landing=null; clearBuffer(); pendingMappedAI=null; fallbackEpisode=null;
@@ -1000,6 +1005,14 @@
           (direction<0 && other.r.top<chosen.r.top))) chosen=other;
     }
     return {card:chosen.card,scroller,split,h,slots:candidates.length};
+  }
+  function blockPosition(scroller) {
+    blockedPosition={scroller,scroll:scroller.scrollTop,gesture:positionGesture};
+  }
+  function positionBlocked(scroller) {
+    return !!blockedPosition && blockedPosition.scroller===scroller &&
+      blockedPosition.gesture===positionGesture &&
+      Math.abs(blockedPosition.scroll-scroller.scrollTop)<8;
   }
   function settlePosition() {
     const now=Date.now();
@@ -1034,8 +1047,8 @@
             positionCorrections++; lastPositionCorrection=now;
             scheduleSettle(); return;
           }
-          landing=null;
-        } else landing=null;
+          blockPosition(l.scroller); landing=null;
+        } else { blockPosition(l.scroller); landing=null; }
         // Don't chase a failing landing with repeated manual corrections.
         lastPositionCorrection=now;
       } else landing=null;
@@ -1047,7 +1060,7 @@
     if (!choice) return;
     const d=alignmentDelta(choice.scroller,choice.card);
     positionErrorPx=Math.min(100000,Math.round(Math.abs(d))||0);
-    if (choice.split && Math.abs(d)>8 && now-lastPositionCorrection>900 &&
+    if (choice.split && !positionBlocked(choice.scroller) && Math.abs(d)>8 && now-lastPositionCorrection>900 &&
         Math.abs(d)<=choice.h*.75) {
       // Signed movement permits correcting to the preceding card as well
       // as the next one. Only one correction, after the swipe settles.
@@ -1055,6 +1068,7 @@
       if (scrollExact(choice.scroller,choice.card,true,true)) {
         positionCorrections++; return;
       }
+      blockPosition(choice.scroller);
     }
     if (Math.abs(d)<8) rememberSlot(choice.card,choice.scroller);
     if (aiEnabled) scheduleFast();
@@ -1386,7 +1400,7 @@
     if (window.visualViewport) window.visualViewport.addEventListener("resize",prepareViewportChange,{passive:true});
     window.addEventListener("touchstart", event => {
       startManualGesture(event);
-      positionGesture++; landing=null; lastPositionCorrection=0;
+      positionGesture++; landing=null; lastPositionCorrection=0; blockedPosition=null;
       if (viewportDirty) resizeAnchor=null;
       touching = true; touchStarted = Date.now(); manualUntil = touchStarted + TOUCH_SETTLE_MS;
     }, { passive: true, capture: true });

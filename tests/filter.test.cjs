@@ -664,8 +664,13 @@ async function run() {
       });
       await page.waitForTimeout(1800);
       const attempts=await page.evaluate(()=>window.positionAttempts);
-      assert(attempts>=1 && attempts<=2);
+      assert(attempts>=1 && attempts<=2, "Unexpected number of correction attempts: "+attempts);
       assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),410);
+      await page.waitForTimeout(1100);
+      assert.equal(await page.evaluate(()=>window.positionAttempts),attempts);
+      await page.evaluate(()=>delete document.getElementById("scroller").scrollTo);
+      await simulateGesture(430);
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-720)<3,null,{timeout:1300});
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(failures, [], "Browser filter test failures");
