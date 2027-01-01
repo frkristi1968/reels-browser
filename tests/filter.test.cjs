@@ -301,7 +301,7 @@ async function run() {
       assert.equal(stats.aiHidden,0);
       assert.equal(await has("normal","rb-v1-feed-ai"),false);
     });
-    const viewportCard = (id, marked) => "<div id='"+id+"' style='height:720px;position:relative;background:#444'>" +
+    const viewportCard = (id, marked) => "<div id='"+id+"' style='height:720px;position:relative;background:#444;scroll-snap-align:start'>" +
       "<div style='position:absolute;bottom:56px;left:30px'>Creator</div>" +
       (marked ? "<span class='detected-badge' style='position:absolute;bottom:32px;left:30px'>KI-innhold</span>" : "") +
       "</div>";
@@ -413,6 +413,16 @@ async function run() {
       assert.equal(stats.aiFallbackAttempts,0);
       assert(Number.isFinite(stats.scanMs));
       assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),0);
+    });
+    await test("KI skip aligns the next whole card rather than the WebView height", async () => {
+      const card = (id, marked) => "<div id='"+id+"' style='height:620px;position:relative;scroll-snap-align:start;background:#444'>" +
+        (marked ? "<span style='position:absolute;bottom:32px;left:30px'>KI-innhold</span>" : "") + "</div>";
+      await load("/reels/", "<main id='scroller' style='height:620px'>"+card("ki1",true)+card("normal",false)+card("last",false)+"</main><nav style='height:100px'>Menu</nav>", {enabled:false,aiEnabled:true});
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-620)<3);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiFallbackSuccess===1);
+      const offset=await page.evaluate(()=>document.getElementById("normal").getBoundingClientRect().top-document.getElementById("scroller").getBoundingClientRect().top);
+      assert(Math.abs(offset)<3);
+      assert.equal((await report()).aiSwipeRequest,0);
     });
     assert.deepEqual(errors, []);
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");

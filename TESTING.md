@@ -9,7 +9,7 @@
 
 ## Ikke utført
 
-- Trettini Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
+- Førti Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
 - Kotlin/Android-kompilering og Android lint: ikke utført; Gradle og Android SDK manglet lokalt.
 - APK-signering/installasjon, innlogging, persistering av cookies, live annonser, og fullskjerm på en Android-telefon: ikke testet.
 
@@ -52,7 +52,7 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 ## Akseptansetest for KI-filteret
 
 - KI-filteret skal være av ved første oppstart. Aktiver med KI-knappen eller Meny, deaktiver og bekreft at innstillingen lagres.
-- KI-merkede Reels skal skjules og hopp forsøkes; merkede bildeinnlegg i feed skal skjules. KI-telleren skal øke, ikke annonsestatistikken med mindre kortet også er sponsormerket.
+- KI-merkede Reels skal hoppes over; merkede bildeinnlegg i feed skal skjules. KI-telleren skal øke, ikke annonsestatistikken med mindre kortet også er sponsormerket.
 - Kontroller at et kort med begge merker forblir skjult hvis bare ett av filtrene slås av.
 - Et innlegg som bare omtaler KI i bildetekst eller kommentar, skal ikke klassifiseres basert på dette.
 - Under login/challenge må begge filtrene pauses. Verifiser Facebook-innlogging som beskrevet over.
@@ -71,4 +71,4 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 
 - La et KI-hopp fullføres. Sveip manuelt til flere ordinære Reels; de skal ikke skjules, pauses eller utløse et automatisert hopp.
 - La flere påfølgende KI-Reels bli oppdaget; ett enkelt hopp skal fullføres før neste. Uvirksomt reservesveip gjentas ikke på samme Reel.
-- Test med mange forhåndslastede elementer og se på siste filterrunde i KI-diagnose. Reelle ytelsesegenskaper og native sveip må testes på telefon.
+- Test at hver Reel stopper som ett helt kort, også når videokortet er lavere enn WebView på grunn av Instagram-navigasjonen. Test med mange forhåndslastede elementer og se på siste filterrunde i KI-diagnose. Reelle ytelsesegenskaper og native sveip må testes på telefon.

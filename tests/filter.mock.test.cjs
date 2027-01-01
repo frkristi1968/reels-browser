@@ -161,13 +161,13 @@ check('Exact Norwegian KI-innhold below account name after video',()=>{
   badge.rect={top:600,bottom:620,width:120,height:20,left:10,right:130};
   const card=el('article',{'data-post-id':'ki1'},[video(),el('div',{},[el('a',{href:'/creator/'},[],'Creator'),badge])]);
   const {api}=fixture('/reels/',[card,post('2')],{enabled:false,aiEnabled:true});
-  assert(card.classes.has('rb-v1-reel-ai'));assert.equal(api.report().aiCount,1);assert.equal(api.report().aiHidden,0);
+  assert(card.classes.has('rb-v1-reel-ai'));assert(api.report().aiMapped>=1);assert.equal(api.report().aiHidden,0);
 });
 check('Accessibility suffix and typographic dash normalized',()=>{
   const badge=el('span',{'aria-label':'KI–innhold. Finn ut mer'});
   const card=el('article',{'data-post-id':'ki1'},[video(),badge]);
   const {api}=fixture('/reels/',[card],{enabled:false,aiEnabled:true});
-  assert(card.classes.has('rb-v1-reel-ai'));assert.equal(api.report().aiCount,1);
+  assert(card.classes.has('rb-v1-reel-ai'));assert(api.report().aiMapped>=1);
 });
 check('Split inline KI-innhold label recognized',()=>{
   const badge=el('div',{},[el('span',{},[],'KI'),el('span',{},[],'–innhold')]);
@@ -175,12 +175,13 @@ check('Split inline KI-innhold label recognized',()=>{
   const {api}=fixture('/',[card],{enabled:false,aiEnabled:true});
   assert(card.classes.has('rb-v1-feed-ai'));assert.equal(api.report().aiCount,1);
 });
-check('Unmapped visible KI badge requests forward scroll without hiding shared wrapper',()=>{
+check('Unmapped visible KI badge requests native gesture rather than guessed screen-height scroll',()=>{
   const chip=el('span',{},[],'KI-innhold');
   chip.rect={top:620,bottom:642,width:100,height:22,left:30,right:130};
   const {api,main}=fixture('/reels/',[chip],{enabled:false,aiEnabled:true});
-  assert.equal(api.report().aiMapped,0);assert.equal(api.report().aiFallbackAttempts,1);
-  assert.equal(main.scrollTop,720);assert.equal(api.report().aiCount,1);
+  assert.equal(api.report().aiMapped,0);assert.equal(api.report().aiFallbackAttempts,0);
+  const token=api.report().aiSwipeRequest;assert(token>0);assert(api.claimAiSwipe(token));
+  assert.equal(main.scrollTop,0);assert.equal(api.report().aiCount,0);
   chip.rect={top:-100,bottom:-78,width:100,height:22,left:30,right:130};
   api.scan();assert.equal(api.report().aiFallbackSuccess,1);assert.equal(api.report().aiCount,1);
 });

@@ -696,7 +696,7 @@ class MainActivity : Activity() {
         } catch (_: IllegalStateException) { claimingSwipe = false }
     }
 
-    private fun dispatchSwipeEvent(swipe: AiSwipe, action: Int, y: Float) {
+    private fun dispatchSwipeEvent(swipe: AiSwipe, action: Int, positionY: Float) {
         if (rendererGone || !::web.isInitialized) return
         val properties = MotionEvent.PointerProperties().apply {
             id = 0
@@ -704,7 +704,7 @@ class MainActivity : Activity() {
         }
         val coordinates = MotionEvent.PointerCoords().apply {
             x = swipe.x
-            this.y = y
+            this.y = positionY
             pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 1f
             size = .12f
         }

@@ -363,13 +363,19 @@
         r.getBoundingClientRect().top > box.top + 30)
       .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
     // Do not count a skip when there is nowhere to scroll (e.g. a lone Reel).
+    // Never estimate a KI Reel position from the entire screen height.
+    // A full-card target is required; unknown layouts use the visible-label
+    // fallback/native gesture instead of jumping into the middle of a card.
+    if (isAI && (!next || next === root ||
+        next.getBoundingClientRect().top - box.top > window.innerHeight * 1.45)) return;
     if (!next && remaining < 4) return;
     lastScroll = now;
     attempts.set(root, { key, count: attempt.count + 1, time: now });
     if (attempt.count === 0) skipCount++;
     if (isAI) pendingMappedAI = { root, key, scroller, scroll: scroller.scrollTop, at: now };
-    if (next && (!isAI || next.getBoundingClientRect().top - box.top <= window.innerHeight * 1.45)) {
-      next.scrollIntoView({ behavior: "auto", block: "start", inline: "nearest" });
+    if (next) {
+      if (isAI) alignCard(scroller, next);
+      else next.scrollIntoView({ behavior: "auto", block: "start", inline: "nearest" });
     } else {
       const step = Math.max(100, Math.min(box.height, scroller.clientHeight || window.innerHeight));
       if (isDocument) window.scrollBy({ top: step, left: 0, behavior: "auto" });
@@ -506,31 +512,61 @@
     fallbackAttempts++;
     lastScroll = now;
   }
-  function planAhead(candidates, selected, target) {
-    const step = Math.max(100, Math.min(window.innerHeight, target.clientHeight || window.innerHeight));
-    const currentBox = selected.marker.getBoundingClientRect();
-    const center = (currentBox.top + currentBox.bottom) / 2;
-    const offsets = new Set();
-    // Before scrolling, look for confirmed labels in successive, already
-    // laid-out viewport-sized cards in the same scroller. Do not infer
-    // anything about absent or unloaded labels.
-    if (target.contains(selected.marker)) {
-      for (const marker of candidates) {
-        if (!target.contains(marker) || selected.marker.contains(marker) || marker.contains(selected.marker)) continue;
-        const r = marker.getBoundingClientRect(), style = getComputedStyle(marker);
-        if (!(r.width > 0 && r.height > 0) || r.height > 96 ||
-            style.display === "none" || style.visibility === "hidden") continue;
-        if (Math.abs(r.left - currentBox.left) > window.innerWidth * .28) continue;
-        const delta = (r.top + r.bottom) / 2 - center;
-        const n = Math.round(delta / step);
-        if (n >= 1 && n <= 2 && Math.abs(delta - n * step) <= step * .16) offsets.add(n);
-      }
+  function blockSnapAlign(el) {
+    const value = getComputedStyle(el).scrollSnapAlign || "";
+    const first = value.split(/\s+/)[0];
+    return ["start","center","end"].includes(first) ? first : "";
+  }
+  function isSnapCard(el, scroller) {
+    if (!el || el === scroller || !blockSnapAlign(el)) return false;
+    const r = el.getBoundingClientRect();
+    const viewport = scroller.clientHeight || window.innerHeight;
+    return r.height >= viewport * .55 && r.height <= viewport * 1.45 &&
+      r.width >= window.innerWidth * .45;
+  }
+  function nextSnapCard(marker, scroller) {
+    if (!scroller || !scroller.contains(marker)) return null;
+    let current = marker;
+    for (let i = 0; current && current !== scroller && i < 15; i++, current = current.parentElement) {
+      if (isSnapCard(current, scroller)) break;
     }
-    // Precheck is advisory. Virtualized lists may require loading each
-    // intermediate card; move just one viewport and revalidate before next.
-    nextKnownAI = offsets.has(1) ? 1 : 0;
+    if (!current || current === scroller || !isSnapCard(current, scroller)) return null;
+    let candidate = current.nextElementSibling;
+    for (let i = 0; candidate && i < 6; i++, candidate = candidate.nextElementSibling) {
+      if (isSnapCard(candidate, scroller)) return candidate;
+      // Some layouts use one extra wrapper around each snap target.
+      for (const child of [...candidate.children].slice(0, 4))
+        if (isSnapCard(child, scroller)) return child;
+    }
+    return null;
+  }
+  function alignCard(scroller, card) {
+    const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
+    const outer = scroller.getBoundingClientRect(), r = card.getBoundingClientRect();
+    const style = getComputedStyle(scroller);
+    const padTop = parseFloat(style.scrollPaddingTop) || 0;
+    const padBottom = parseFloat(style.scrollPaddingBottom) || 0;
+    const top = isDocument ? 0 : outer.top + (scroller.clientTop || 0);
+    const h = isDocument ? window.innerHeight : (scroller.clientHeight || window.innerHeight);
+    const marginTop = parseFloat(getComputedStyle(card).scrollMarginTop) || 0;
+    const marginBottom = parseFloat(getComputedStyle(card).scrollMarginBottom) || 0;
+    const boxTop = r.top - marginTop, boxBottom = r.bottom + marginBottom;
+    const viewTop = top + padTop, viewBottom = top + h - padBottom;
+    const mode = blockSnapAlign(card) || "start";
+    const delta = mode === "center" ? (boxTop + boxBottom - viewTop - viewBottom) / 2 :
+      (mode === "end" ? boxBottom - viewBottom : boxTop - viewTop);
+    if (!Number.isFinite(delta) || delta < 10) return false;
+    // Scroll to a real card's alignment point, not an estimated page height.
+    // CSS snap will settle the site at its own position.
+    if (typeof scroller.scrollBy === "function")
+      scroller.scrollBy({ top: delta, left: 0, behavior: "auto" });
+    else if (typeof card.scrollIntoView === "function")
+      card.scrollIntoView({ block: mode, inline: "nearest", behavior: "auto" });
+    return true;
+  }
+  function precheckNext(candidates, next) {
+    nextKnownAI = candidates.some(marker => next.contains(marker)) ? 1 : 0;
     aheadCheckedTotal += nextKnownAI;
-    return { distance: step, step, extra: 0 };
   }
   function processFallback(candidates, kind, mappedCurrent) {
     if (!aiEnabled || kind !== "reels") { fallbackEpisode = null; nextKnownAI = 0; return 0; }
@@ -566,16 +602,18 @@
     if (!ep.triedScroll) {
       ep.triedScroll = true;
       const target = snapshot.scroller;
-      if (target && target.scrollHeight - target.clientHeight - target.scrollTop > 12) {
+      const next = nextSnapCard(selected.marker, target);
+      if (target && next && target.scrollHeight - target.clientHeight - target.scrollTop > 12) {
         ep.snapshot = snapshot;
-        noteFallbackAction(ep, now);
+        ep.plannedStep = 0;
+        ep.extraPlanned = 0;
+        precheckNext(candidates, next);
         try {
-          const plan = planAhead(candidates, selected, target);
-          ep.plannedStep = plan.step;
-          ep.extraPlanned = plan.extra;
-          target.scrollBy({ top: plan.distance, left: 0, behavior: "auto" });
+          if (alignCard(target, next)) {
+            noteFallbackAction(ep, now);
+            return visible.length;
+          }
         } catch (_) {}
-        return visible.length;
       }
     }
     // No useful scroll container, or ordinary scroll did not advance.
@@ -694,6 +732,7 @@
     const next = new Map();
     const inspection = { candidates: 0, mapped: 0, unresolved: 0, hidden: 0, visible: 0 };
     const unresolved = [];
+    const mappedMarkers = new Map();
     function add(root, reason) {
       if (!root) return;
       // Prefer already-chosen enclosing cards. Avoid counting the same
@@ -736,6 +775,10 @@
           inspection.mapped++;
           seen.add(marker);
           add(root, "ai");
+          if (kind === "reels") {
+            if (!mappedMarkers.has(root)) mappedMarkers.set(root, []);
+            mappedMarkers.get(root).push(marker);
+          }
         } else {
           inspection.unresolved++;
           if (kind === "reels") unresolved.push(marker);
@@ -747,9 +790,24 @@
     for (const [root, reasons] of next) mark(root, kind, reasons);
     activeRoots = new Set(next.keys());
     const current = kind === "reels" ? [...activeRoots].find(visibleReel) : null;
-    inspection.visible = processFallback(unresolved, kind, !!current);
+    let currentHandled = !!current;
+    if (current && advanceAllowed && !touching && Date.now() >= manualUntil) {
+      // Prefer a definite next card. When the current card was mapped but
+      // its successor is not identifiable, allow the same exact visible
+      // badge to request a single native gesture, never a guessed offset.
+      const old = lastScroll;
+      skip(current);
+      if (current.classList.contains(CLASS_AI_REEL) && !current.classList.contains(CLASS_REEL) &&
+          !pendingMappedAI && old === lastScroll && Date.now() - lastScroll >= 950) {
+        const list = mappedMarkers.get(current);
+        if (list && list.length) {
+          unresolved.push(...list);
+          currentHandled = false;
+        }
+      }
+    }
+    inspection.visible = processFallback(unresolved, kind, currentHandled);
     aiInspection = inspection;
-    if (current && advanceAllowed && !touching && Date.now() >= manualUntil) skip(current);
     lastScanMs = Math.max(0, Math.min(100000, Date.now() - started));
   }
   function schedule() {
