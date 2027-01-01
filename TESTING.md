@@ -1,4 +1,4 @@
-# Testplan · 0.1.5
+# Testplan · 0.1.6
 
 ## Utført i dette utviklingsmiljøet
 
@@ -9,7 +9,7 @@
 
 ## Ikke utført
 
-- Trettisju Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
+- Trettini Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
 - Kotlin/Android-kompilering og Android lint: ikke utført; Gradle og Android SDK manglet lokalt.
 - APK-signering/installasjon, innlogging, persistering av cookies, live annonser, og fullskjerm på en Android-telefon: ikke testet.
 
@@ -65,3 +65,10 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 - Ved to eller flere etterfølgende merkede Reels, sjekk at de hoppes over, og at neste ordinære Reel ikke hoppes over. Ulastet innhold kan først sjekkes ved visning.
 - Test manuell sveiping, settingsdialog, filter av og på, og sikkerhetssider. Reservehopp må ikke starte ved aktiv berøring, på feeden, på andre ruter eller under innlogging. Diagnose viser synlige uavklarte merker samt reserveforsøk, bekreftelser og forhåndssjekk.
 - Native Android-sveip er kompilert, men fysisk telefon må fortsatt testes. Nettlesertestene simulerer at et godkjent sveip flytter visningen, og tester begrenset antall forsøk.
+
+
+## 0.1.6: Respons etter automatisk KI-hopp
+
+- La et KI-hopp fullføres. Sveip manuelt til flere ordinære Reels; de skal ikke skjules, pauses eller utløse et automatisert hopp.
+- La flere påfølgende KI-Reels bli oppdaget; ett enkelt hopp skal fullføres før neste. Uvirksomt reservesveip gjentas ikke på samme Reel.
+- Test med mange forhåndslastede elementer og se på siste filterrunde i KI-diagnose. Reelle ytelsesegenskaper og native sveip må testes på telefon.

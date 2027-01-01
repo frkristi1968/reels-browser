@@ -613,7 +613,7 @@ class MainActivity : Activity() {
                  !(/^\/(?:reels|reel|feed)(?:\/|$)/i.test(location.pathname) || location.pathname === '/')) return null;
               ${install}
               if (!window.__reelsBrowserV1 || window.__reelsBrowserV1.version !== 1) return null;
-              window.__reelsBrowserV1.configure({enabled:${filterEnabled},aiEnabled:${aiEnabled},hideMenus:${hideMenus},advanceAllowed:${hasWindowFocus() && active}});
+              window.__reelsBrowserV1.configure({enabled:${filterEnabled},aiEnabled:${aiEnabled},hideMenus:${hideMenus},advanceAllowed:${hasWindowFocus() && active && !manualTouchActive && aiSwipe == null}});
               return JSON.stringify(window.__reelsBrowserV1.report());
             })()
         """.trimIndent()
@@ -641,7 +641,8 @@ class MainActivity : Activity() {
                     report.optInt("aiCandidates", -1), report.optInt("aiMapped", -1),
                     report.optInt("aiUnresolved", -1), report.optInt("aiHidden", -1),
                     report.optInt("aiVisible", -1), report.optInt("aiFallbackAttempts", -1),
-                    report.optInt("aiFallbackSuccess", -1), report.optInt("aiNextKnown", -1)
+                    report.optInt("aiFallbackSuccess", -1), report.optInt("aiNextKnown", -1),
+                    report.optInt("scanMs", -1)
                 )
                 latestAiInspection = if (counts.all { it in 0..100_000 } && report.optBoolean("aiActive") == aiEnabled) counts else null
                 updateStats(report)
@@ -697,9 +698,19 @@ class MainActivity : Activity() {
 
     private fun dispatchSwipeEvent(swipe: AiSwipe, action: Int, y: Float) {
         if (rendererGone || !::web.isInitialized) return
-        val event = MotionEvent.obtain(swipe.downTime, SystemClock.uptimeMillis(),
-            action, swipe.x, y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        val properties = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+        val coordinates = MotionEvent.PointerCoords().apply {
+            x = swipe.x
+            this.y = y
+            pressure = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0f else 1f
+            size = .12f
+        }
+        val event = MotionEvent.obtain(swipe.downTime, SystemClock.uptimeMillis(), action,
+            1, arrayOf(properties), arrayOf(coordinates), 0, 0, 1f, 1f, 0, 0,
+            InputDevice.SOURCE_TOUCHSCREEN, 0)
         try { web.dispatchTouchEvent(event) } finally { event.recycle() }
     }
 
@@ -1100,7 +1111,7 @@ class MainActivity : Activity() {
             }
         }
         body.addView(aiSwitch)
-        body.addView(textLabel("Skjuler Reels og innlegg med KI-merking, f.eks. «KI-innhold», «AI info» eller «Laget med KI». Kan også omfatte redigert innhold. Umerket KI kan ikke oppdages sikkert.", 13f, muted).apply {
+        body.addView(textLabel("Hopper over KI-merkede Reels og skjuler merkede feedinnlegg, f.eks. «KI-innhold», «AI info» eller «Laget med KI». Kan også omfatte redigert innhold. Umerket KI kan ikke oppdages sikkert.", 13f, muted).apply {
             setPadding(0, 0, 0, dp(10))
         })
         val menuSwitch = Switch(this).apply {
@@ -1146,7 +1157,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Avbryt", null)
                 .setPositiveButton("Slett") { _, _ -> clearSession() }.show()
         }
-        body.addView(textLabel("Prototype 0.1.5 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
+        body.addView(textLabel("Prototype 0.1.6 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
             setPadding(0, dp(16), 0, 0)
         })
         dialog.show()
@@ -1160,7 +1171,7 @@ class MainActivity : Activity() {
             rendererGone || !ready || !AuthNavigationPolicy.filterAllowed(web.url) ->
                 "Åpne Reels eller Feed og vent til siden er lastet."
             counts == null -> "Filteret har ikke rapportert ennå. Vent et øyeblikk og prøv igjen."
-            else -> "KI-filteret er aktivt.\n\nMulige KI-merker på siden: ${counts[0]}\nMerker knyttet til innlegg: ${counts[1]}\nMerker uten tilhørende innlegg: ${counts[2]}\nKI-merkede kort skjult nå: ${counts[3]}\nSynlige KI-merker uten kort: ${counts[4]}\nReservehopp forsøkt: ${counts[5]}\nReservehopp bekreftet: ${counts[6]}\nForhåndsjekk: ${counts[7]} neste KI-merker\n\nHvis et synlig KI-merke ikke blir stoppet, kan disse tallene hjelpe oss å finne feilen."
+            else -> "KI-filteret er aktivt.\n\nMulige KI-merker på siden: ${counts[0]}\nMerker knyttet til innlegg: ${counts[1]}\nMerker uten tilhørende innlegg: ${counts[2]}\nKI-feedkort skjult nå: ${counts[3]}\nSynlige KI-merker uten kort: ${counts[4]}\nReservehopp forsøkt: ${counts[5]}\nReservehopp bekreftet: ${counts[6]}\nForhåndssjekk: ${counts[7]} neste KI-merker\nSiste filterrunde: ${counts[8]} ms\n\nHvis et synlig KI-merke ikke blir stoppet, kan disse tallene hjelpe oss å finne feilen."
         }
         AlertDialog.Builder(this)
             .setTitle("KI-diagnose")

@@ -180,7 +180,7 @@ async function run() {
       await page.evaluate(()=>window.__reelsBrowserV1.configure({enabled:false,aiEnabled:true}));
       assert.equal(await has("ai1","rb-v1-reel-ai"),true);
       assert.equal(await has("ad1","rb-v1-reel-ad"),false);
-      assert.equal((await report()).aiCount,1);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiCount===1);
       assert.equal((await report()).count,1);
     });
     await test("AI-labelled Reels are skipped to the next organic Reel", async () => {
@@ -188,10 +188,10 @@ async function run() {
         reel("ai1","Creator","<span>Laget med KI</span>") +
         reel("ai2","Creator","<button aria-label='AI info'></button>") +
         reel("normal","Creator") + "</main>", {enabled:false,aiEnabled:true});
-      assert.equal((await report()).aiCount,2);
-      assert.equal((await report()).count,0);
-      assert.equal((await report()).skipCount,1);
       await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>1000);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiCount===2);
+      assert.equal((await report()).count,0);
+      assert.equal((await report()).skipCount,2);
     });
     await test("KI-labelled feed posts hidden and restored by the separate toggle", async () => {
       await load("/", "<div class='feed'>" + feed("ai1","<button><span>KI-informasjon</span></button>") +
@@ -247,10 +247,11 @@ async function run() {
       await load("/reels/", "<main id='scroller'>" + card + reel("normal","Creator") + "</main>", {enabled:false,aiEnabled:true});
       assert.equal(await has("ki1","rb-v1-reel-ai"),true);
       assert.equal(await has("normal","rb-v1-reel-ai"),false);
-      assert.equal((await report()).aiCount,1);
-      assert.equal((await report()).skipCount,1);
       await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>500);
-      assert.equal((await report()).aiHidden,1);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiCount===1);
+      assert.equal((await report()).skipCount,1);
+      assert.equal((await report()).aiHidden,0);
+      assert.equal(await page.locator("#ki1").evaluate(e=>getComputedStyle(e).visibility),"visible");
     });
     await test("KI-innhold in a split localized badge and accessibility suffix is recognized", async () => {
       await load("/", "<div class='feed'>" +
@@ -288,9 +289,9 @@ async function run() {
         reel("ai1","Creator") + reel("normal","Creator") +
         "<div style='position:absolute;top:650px;left:10px'>KI-innhold</div></main>",
         {enabled:false,aiEnabled:true});
-      assert.equal((await report()).aiCount,1);
       assert.equal(await has("normal","rb-v1-reel-ai"),false);
       await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>500);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiCount===1);
     });
     await test("Diagnostic counts unattached label without hiding unrelated content", async () => {
       await load("/", "<div>KI-innhold</div><div class='feed'>" + feed("normal") + "</div>", {enabled:false,aiEnabled:true});
@@ -313,7 +314,7 @@ async function run() {
       const stats=await report();
       assert.equal(stats.aiMapped,0);
       assert.equal(stats.aiCount,2);
-      assert.equal(stats.aiFallbackAttempts,1);
+      assert.equal(stats.aiFallbackAttempts,2);
       assert(stats.aiNextKnown>=1);
       assert.equal(await has("normal","rb-v1-reel-ai"),false);
     });
@@ -367,25 +368,51 @@ async function run() {
       assert.equal(await page.evaluate(t=>window.__reelsBrowserV1.claimAiSwipe(t),next),false);
       assert.equal((await report()).aiCount,0);
     });
-    await test("Reserve mechanism stops after three unconfirmed attempts", async () => {
+    await test("Reserve mechanism stops after one unsuccessful native swipe when no scroller exists", async () => {
       await load("/reels/", "<main style='position:relative;overflow:hidden'><span style='position:absolute;left:30px;bottom:36px'>KI-innhold</span></main>",
         {enabled:false,aiEnabled:true});
       const stats=await page.evaluate(()=>{
         const api=window.__reelsBrowserV1;
         let clock=Date.now();
         Date.now=()=>clock;
-        for(let i=0;i<3;i++){
-          api.scan();
-          const token=api.report().aiSwipeRequest;
-          if(!token||!api.claimAiSwipe(token)) throw Error("missing swipe request "+i);
-          clock+=1600;
-        }
+        api.scan();
+        const token=api.report().aiSwipeRequest;
+        if(!token||!api.claimAiSwipe(token)) throw Error("missing swipe request");
+        clock+=1600;
         api.scan(); return api.report();
       });
-      assert.equal(stats.aiFallbackAttempts,3);
+      assert.equal(stats.aiFallbackAttempts,1);
       assert.equal(stats.aiFallbackSuccess,0);
       assert.equal(stats.aiCount,0);
       assert.equal(stats.aiSwipeRequest,0);
+    });
+    await test("Ordinary Reels remain visible and manually scrollable after a KI skip", async () => {
+      const card = "<article id='ki1' data-post-id='ki1'><video></video><div><a href='/creator/'>Creator</a><span>KI-innhold</span></div></article>";
+      await load("/reels/", "<main id='scroller'>"+card+reel("normal1","Creator")+reel("normal2","Creator")+"</main>", {enabled:false,aiEnabled:true});
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>500);
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiCount===1);
+      const normal = await page.locator("#normal1").evaluate(e=>({visible:getComputedStyle(e).visibility, pointer:getComputedStyle(e).pointerEvents}));
+      assert.equal(normal.visible,"visible");
+      assert.equal(normal.pointer,"auto");
+      await page.evaluate(()=>document.getElementById("scroller").scrollBy({top:720,behavior:"auto"}));
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop>1250);
+      await page.evaluate(()=>window.__reelsBrowserV1.scan());
+      const stats=await report();
+      assert.equal(stats.aiSwipeRequest,0);
+      assert.equal(stats.aiCount,1);
+      assert.equal(await has("normal2","rb-v1-reel-ai"),false);
+    });
+    await test("Many irrelevant nodes and preloaded badges never trigger a skip on an ordinary Reel", async () => {
+      const irrelevant = "<span>some ordinary text</span>".repeat(3000);
+      await load("/reels/", "<main id='scroller'>"+viewportCard("normal",false)+
+        viewportCard("ki1",true)+"<div>"+irrelevant+"</div></main>", {enabled:false,aiEnabled:true});
+      const stats=await report();
+      assert(stats.aiCandidates>=1);
+      assert.equal(stats.aiVisible,0);
+      assert.equal(stats.aiSwipeRequest,0);
+      assert.equal(stats.aiFallbackAttempts,0);
+      assert(Number.isFinite(stats.scanMs));
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),0);
     });
     assert.deepEqual(errors, []);
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");

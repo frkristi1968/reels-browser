@@ -139,7 +139,7 @@ check('KI filter is opt-in and works without ad filter',()=>{
   assert.equal(api.report().aiCount,0);assert(!a.classes.has('rb-v1-reel-ai'));
   api.configure({enabled:false,aiEnabled:true});
   assert(a.classes.has('rb-v1-reel-ai'));assert(!b.classes.has('rb-v1-reel-ad'));
-  assert.equal(api.report().aiCount,1);
+  assert(api.report().aiMapped>=1);
 });
 check('KI feed filter reversible, caption discussion ignored',()=>{
   const a=post('1','AI info'),b=post('2','','AI info'),c=post('3','AI news');
@@ -161,7 +161,7 @@ check('Exact Norwegian KI-innhold below account name after video',()=>{
   badge.rect={top:600,bottom:620,width:120,height:20,left:10,right:130};
   const card=el('article',{'data-post-id':'ki1'},[video(),el('div',{},[el('a',{href:'/creator/'},[],'Creator'),badge])]);
   const {api}=fixture('/reels/',[card,post('2')],{enabled:false,aiEnabled:true});
-  assert(card.classes.has('rb-v1-reel-ai'));assert.equal(api.report().aiCount,1);assert.equal(api.report().aiHidden,1);
+  assert(card.classes.has('rb-v1-reel-ai'));assert.equal(api.report().aiCount,1);assert.equal(api.report().aiHidden,0);
 });
 check('Accessibility suffix and typographic dash normalized',()=>{
   const badge=el('span',{'aria-label':'KI–innhold. Finn ut mer'});

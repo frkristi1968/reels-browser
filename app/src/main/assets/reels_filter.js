@@ -51,7 +51,10 @@
   let aiInspection = { candidates: 0, mapped: 0, unresolved: 0, hidden: 0, visible: 0 };
   let fallbackEpisode = null, fallbackSerial = 0, swipeSerial = 0;
   let fallbackAttempts = 0, fallbackSuccess = 0, nextKnownAI = 0, aheadCheckedTotal = 0;
-  let advanceAllowed = true, touching = false, manualUntil = 0;
+  let advanceAllowed = true, touching = false, manualUntil = 0, touchStarted = 0;
+  let markerCache = { ad: [], ai: [] }, cacheDirty = true, lastCollect = 0, lastScan = 0;
+  let scanVideoCounts = new WeakMap(), pendingMappedAI = null, lastScanMs = 0;
+  let lastScrollEvent = 0;
   const fallbackCounted = new Set();
   // The diagnostic report exports only counts, never page text or post IDs.
 
@@ -82,7 +85,7 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent =
-      "." + CLASS_REEL + ",." + CLASS_AI_REEL + "{visibility:hidden!important;pointer-events:none!important;}" +
+      "." + CLASS_REEL + "{visibility:hidden!important;pointer-events:none!important;}" +
       "." + CLASS_FEED + ",." + CLASS_AI_FEED + "{display:none!important;}" +
       "." + CLASS_NAV + "{display:none!important;}";
     (document.head || document.documentElement).appendChild(style);
@@ -182,18 +185,22 @@
       r.height <= 96 && r.width <= window.innerWidth + 4;
   }
   function videoCount(root) {
-    return root.querySelectorAll("video").length;
+    if (scanVideoCounts.has(root)) return scanVideoCounts.get(root);
+    const n = root.querySelectorAll("video").length;
+    scanVideoCounts.set(root, n);
+    return n;
   }
   function acceptableReel(root) {
     if (!root || root.matches('html,body,main,[role="main"],nav,[role="navigation"],[role="dialog"]')) return false;
     if (videoCount(root) !== 1) return false;
     const r = root.getBoundingClientRect();
     return r.width >= Math.min(window.innerWidth * .45, 260) &&
-      r.height >= Math.min(window.innerHeight * .46, 350);
+      r.height >= Math.min(window.innerHeight * .46, 350) &&
+      r.height <= window.innerHeight * 1.45 && r.width <= window.innerWidth * 1.45;
   }
   function reelRoot(marker) {
     const explicit = marker.closest(ROOT_SELECTOR);
-    if (explicit && videoCount(explicit) === 1) return explicit;
+    if (explicit && acceptableReel(explicit)) return explicit;
     for (let p = marker.parentElement, i = 0; p && i < 13; p = p.parentElement, i++) {
       if (acceptableReel(p)) return p;
       if (p.matches('html,body,main,[role="main"]') || videoCount(p) > 1) break;
@@ -262,7 +269,7 @@
     const root = kind === "reels" ? reelRoot(marker) :
       (reason === "ai" ? safeFeedRoot(marker) : marker.closest(ROOT_SELECTOR));
     if (!root) {
-      return reason === "ai" && kind === "reels" ? detachedReelRoot(marker) : null;
+      return reason === "ai" && kind === "reels" && visibleDisclosure(marker) ? detachedReelRoot(marker) : null;
     }
     if (kind === "reels" && reason === "ad") return root;
     if (marker.closest("header") || (reason === "ad" ? hasExplicitFlag(marker) : aiMetadata(marker))) return root;
@@ -302,7 +309,7 @@
       counted.add(key);
       count++;
     }
-    if (reasons.ai && !aiCounted.has(key)) {
+    if (kind === "feed" && reasons.ai && !aiCounted.has(key)) {
       aiCounted.add(key);
       aiCount++;
     }
@@ -310,12 +317,15 @@
     root.classList.toggle(CLASS_FEED, kind === "feed" && reasons.ad);
     root.classList.toggle(CLASS_AI_REEL, kind === "reels" && reasons.ai);
     root.classList.toggle(CLASS_AI_FEED, kind === "feed" && reasons.ai);
-    pause(root);
+    // Never pause a reusable Reel player for the KI filter. A lightweight
+    // class is only a local marker; Instagram retains playback and gestures.
+    if (kind === "feed" || reasons.ad) pause(root);
   }
   function visibleReel(root) {
     const r = root.getBoundingClientRect();
     const midpoint = window.innerHeight * .5;
-    return r.height > 0 && r.top < midpoint && r.bottom > midpoint && r.right > 0 && r.left < window.innerWidth;
+    return r.height > 0 && r.height <= window.innerHeight * 1.45 &&
+      r.top < midpoint && r.bottom > midpoint && r.right > 0 && r.left < window.innerWidth;
   }
   function findScrollable(root) {
     for (let p = root.parentElement; p && p !== document.body; p = p.parentElement) {
@@ -325,7 +335,7 @@
   }
   function cardForVideo(video) {
     const explicit = video.closest(ROOT_SELECTOR);
-    if (explicit && videoCount(explicit) === 1) return explicit;
+    if (explicit && acceptableReel(explicit)) return explicit;
     for (let p = video.parentElement, i = 0; p && i < 12; p = p.parentElement, i++) {
       if (acceptableReel(p)) return p;
       if (p.matches('main,[role="main"],body,html') || videoCount(p) > 1) break;
@@ -334,7 +344,8 @@
   }
   function skip(root) {
     const now = Date.now();
-    if (now - lastScroll < 900) return;
+    const isAI = root.classList.contains(CLASS_AI_REEL);
+    if (now - lastScroll < 950 || (isAI && pendingMappedAI)) return;
     const previous = attempts.get(root) || { key: rootKey(root), count: 0, time: 0 };
     const key = rootKey(root);
     const attempt = previous.key === key ? previous : { key, count: 0, time: 0 };
@@ -344,10 +355,10 @@
     const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
     const remaining = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
     const next = [...document.querySelectorAll("video")]
-      .filter(v => !root.contains(v) && ![...activeRoots].some(ad => ad.contains(v)))
+      .filter(v => !root.contains(v) && (isAI || ![...activeRoots].some(ad => ad.contains(v))))
       .map(cardForVideo)
       .filter((r, i, arr) => arr.indexOf(r) === i &&
-        !activeRoots.has(r) &&
+        (isAI || !activeRoots.has(r)) &&
         (isDocument || scroller.contains(r)) &&
         r.getBoundingClientRect().top > box.top + 30)
       .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
@@ -356,12 +367,26 @@
     lastScroll = now;
     attempts.set(root, { key, count: attempt.count + 1, time: now });
     if (attempt.count === 0) skipCount++;
-    if (next) {
+    if (isAI) pendingMappedAI = { root, key, scroller, scroll: scroller.scrollTop, at: now };
+    if (next && (!isAI || next.getBoundingClientRect().top - box.top <= window.innerHeight * 1.45)) {
       next.scrollIntoView({ behavior: "auto", block: "start", inline: "nearest" });
     } else {
       const step = Math.max(100, Math.min(box.height, scroller.clientHeight || window.innerHeight));
       if (isDocument) window.scrollBy({ top: step, left: 0, behavior: "auto" });
       else scroller.scrollBy({ top: step, left: 0, behavior: "auto" });
+    }
+  }
+  function finishMappedAI(kind) {
+    const pending = pendingMappedAI;
+    if (!pending) return;
+    if (kind !== "reels" || !aiEnabled) { pendingMappedAI = null; return; }
+    const now = Date.now();
+    const moved = Math.abs(pending.scroller.scrollTop - pending.scroll) > window.innerHeight * .38;
+    if (moved || pending.root.isConnected === false || !visibleReel(pending.root)) {
+      if (!aiCounted.has(pending.key)) { aiCounted.add(pending.key); aiCount++; }
+      pendingMappedAI = null;
+    } else if (now - pending.at > 1800) {
+      pendingMappedAI = null;
     }
   }
   // In the real mobile layout many off-screen Reels may be in the DOM
@@ -501,11 +526,11 @@
         if (n >= 1 && n <= 2 && Math.abs(delta - n * step) <= step * .16) offsets.add(n);
       }
     }
-    let hops = 1;
-    while (hops < 3 && offsets.has(hops) && target.scrollHeight - target.clientHeight - target.scrollTop > step * (hops + .5)) hops++;
-    nextKnownAI = hops - 1;
+    // Precheck is advisory. Virtualized lists may require loading each
+    // intermediate card; move just one viewport and revalidate before next.
+    nextKnownAI = offsets.has(1) ? 1 : 0;
     aheadCheckedTotal += nextKnownAI;
-    return { distance: step * hops, step, extra: hops - 1 };
+    return { distance: step, step, extra: 0 };
   }
   function processFallback(candidates, kind, mappedCurrent) {
     if (!aiEnabled || kind !== "reels") { fallbackEpisode = null; nextKnownAI = 0; return 0; }
@@ -537,7 +562,7 @@
     if (mappedCurrent) ep.request = 0;
     if (mappedCurrent || !advanceAllowed || touching || now < manualUntil ||
         (typeof document.visibilityState === "string" && document.visibilityState !== "visible") ||
-        now - lastScroll < 1150 || ep.attempts >= 3 || ep.request) return visible.length;
+        now - lastScroll < 950 || ep.attempts >= 2 || ep.nativeTried || ep.request) return visible.length;
     if (!ep.triedScroll) {
       ep.triedScroll = true;
       const target = snapshot.scroller;
@@ -562,11 +587,12 @@
   function claimAiSwipe(token) {
     const ep = fallbackEpisode;
     if (!aiEnabled || !advanceAllowed || mode() !== "reels" || touching ||
-        Date.now() < manualUntil || !ep || ep.request !== token || ep.attempts >= 3 ||
+        Date.now() < manualUntil || !ep || ep.request !== token || ep.attempts >= 2 || ep.nativeTried ||
         !visibleDisclosure(ep.marker)) return false;
     const current = viewSnapshot(ep.marker);
     if (viewChanged(ep.snapshot, current)) { ep.request = 0; schedule(); return false; }
     ep.snapshot = current;
+    ep.nativeTried = true;
     ep.plannedStep = 0;
     ep.extraPlanned = 0;
     noteFallbackAction(ep, Date.now());
@@ -588,16 +614,83 @@
     for (const nav of next) nav.classList.add(CLASS_NAV);
     navRoots = next;
   }
-  function scan() {
+  function collectMarkers() {
+    // A live Instagram page contains thousands of divs and spans. Search
+    // small text nodes and explicit metadata once, then reuse candidate refs.
+    const ad = new Set(), ai = new Set();
+    if (typeof document.createTreeWalker !== "function" || typeof NodeFilter === "undefined") {
+      return {
+        ad: enabled ? [...document.querySelectorAll(MARKERS)].filter(label) : [],
+        ai: aiEnabled ? [...document.querySelectorAll(AI_MARKERS)].filter(aiLabel) : []
+      };
+    }
+    if (enabled) {
+      for (const el of document.querySelectorAll('[aria-label],[data-sponsored],[data-ad]'))
+        if (label(el)) ad.add(el);
+    }
+    if (aiEnabled) {
+      for (const el of document.querySelectorAll('[aria-label],[title],[data-ai-generated],[data-testid*="ai" i],[data-testid*="ki" i]')) {
+        if (aiFlag(el) || aiTestId(el) || labelPhrase(el.getAttribute("aria-label")) ||
+            labelPhrase(el.getAttribute("title"))) {
+          if (aiLabel(el)) ai.add(el);
+        }
+      }
+    }
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const text = node.nodeValue || "";
+      if (!text.trim() || text.length > 150) continue;
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (enabled && AD_LABELS.has(normalized(text)) && label(parent)) ad.add(parent);
+      // Include a few nearby inline ancestors for split disclosure chips.
+      if (aiEnabled && /ai|ki|ia|innhold|info|content|made|laget|generated|generert/i.test(text) &&
+          (labelPhrase(text) ||
+          /(?:^|[^a-z])(?:ai|ki|ia|innhold|info|content|made|laget|generated|generert)(?:[^a-z]|$)/i.test(text))) {
+        for (let el = parent, i = 0; el && i < 3; el = el.parentElement, i++) {
+          if (el.matches('html,body,main,[role="main"],article')) break;
+          if (aiLabel(el)) ai.add(el);
+        }
+      }
+    }
+    return { ad: [...ad], ai: [...ai] };
+  }
+  function nearViewport(marker) {
+    const r = marker.getBoundingClientRect();
+    return r.bottom >= -window.innerHeight * .55 && r.top <= window.innerHeight * 2.8 &&
+      r.right > 0 && r.left < window.innerWidth;
+  }
+  function scan(force = true) {
     if (!document.documentElement) return;
+    const started = Date.now();
+    if (touching && started - touchStarted > 4000) touching = false;
+    // Don't do layout-heavy scanning during a real swipe or its inertial
+    // scroll. Abort only scheduled work; preserve immediate settings/route checks.
+    if (!force && (touching || started - lastScrollEvent < 170)) { schedule(); return; }
+    lastScan = started;
+    scanVideoCounts = new WeakMap();
     if (location.pathname !== route) {
       for (const root of activeRoots) clearAd(root);
       activeRoots.clear();
       route = location.pathname;
+      cacheDirty = true;
+      force = true;
     }
     ensureStyle();
     const kind = mode();
-    updateNav(kind);
+    const rebuild = force || !lastCollect || (cacheDirty && started - lastCollect >= 1300) || started - lastCollect >= 3200;
+    if (kind === "other") {
+      markerCache = { ad: [], ai: [] };
+      cacheDirty = true;
+      updateNav(kind);
+    } else if (rebuild) {
+      markerCache = collectMarkers();
+      lastCollect = started;
+      cacheDirty = false;
+      updateNav(kind);
+    }
+    finishMappedAI(kind);
     const next = new Map();
     const inspection = { candidates: 0, mapped: 0, unresolved: 0, hidden: 0, visible: 0 };
     const unresolved = [];
@@ -623,19 +716,22 @@
       next.set(root, flags);
     }
     if (enabled && kind !== "other") {
-      for (const marker of document.querySelectorAll(MARKERS)) {
-        if (label(marker)) add(rootFor(marker, kind, "ad"), "ad");
+      for (const marker of markerCache.ad) {
+        if (marker.isConnected !== false && label(marker) && (kind !== "reels" || nearViewport(marker)))
+          add(rootFor(marker, kind, "ad"), "ad");
       }
     }
     if (aiEnabled && kind !== "other") {
       const seen = new Set();
-      for (const marker of document.querySelectorAll(AI_MARKERS)) {
-        if (!aiLabel(marker)) continue;
+      for (const marker of markerCache.ai) {
+        if (marker.isConnected === false || !aiLabel(marker)) continue;
         // Several nested elements can represent one badge. Keep the most
         // useful candidate and bounded counters for local diagnostics.
         if ([...seen].some(previous => previous.contains(marker))) continue;
         inspection.candidates++;
-        const root = rootFor(marker, kind, "ai");
+        // Keep farther labels for precheck, but do not repeatedly traverse
+        // large offscreen ancestors to find their players.
+        const root = kind === "reels" && !nearViewport(marker) ? null : rootFor(marker, kind, "ai");
         if (root) {
           inspection.mapped++;
           seen.add(marker);
@@ -646,7 +742,7 @@
         }
       }
     }
-    inspection.hidden = [...next.values()].filter(flags => flags.ai).length;
+    inspection.hidden = kind === "feed" ? [...next.values()].filter(flags => flags.ai).length : 0;
     for (const root of activeRoots) if (!next.has(root)) clearAd(root);
     for (const [root, reasons] of next) mark(root, kind, reasons);
     activeRoots = new Set(next.keys());
@@ -654,13 +750,16 @@
     inspection.visible = processFallback(unresolved, kind, !!current);
     aiInspection = inspection;
     if (current && advanceAllowed && !touching && Date.now() >= manualUntil) skip(current);
+    lastScanMs = Math.max(0, Math.min(100000, Date.now() - started));
   }
   function schedule() {
     if (scheduled) return;
+    const now = Date.now();
+    const delay = Math.max(260, 560 - (now - lastScan), 190 - (now - lastScrollEvent));
     scheduled = window.setTimeout(() => {
       scheduled = 0;
-      try { scan(); } catch (_) { /* fail open; keep the web page usable */ }
-    }, 180);
+      try { scan(false); } catch (_) { /* fail open; keep the web page usable */ }
+    }, delay);
   }
   function configure(options) {
     if (!options) return;
@@ -668,42 +767,47 @@
     const newAI = typeof options.aiEnabled === "boolean" ? options.aiEnabled : aiEnabled;
     const newMenus = typeof options.hideMenus === "boolean" ? options.hideMenus : hideMenus;
     const newAdvance = typeof options.advanceAllowed === "boolean" ? options.advanceAllowed : advanceAllowed;
-    if (newEnabled !== enabled || newAI !== aiEnabled || newMenus !== hideMenus || newAdvance !== advanceAllowed) {
-      enabled = newEnabled;
-      aiEnabled = newAI;
-      hideMenus = newMenus;
-      advanceAllowed = newAdvance;
-      if (!advanceAllowed && fallbackEpisode) fallbackEpisode.request = 0;
+    const filtersChanged = newEnabled !== enabled || newAI !== aiEnabled || newMenus !== hideMenus;
+    const advanceChanged = newAdvance !== advanceAllowed;
+    enabled = newEnabled;
+    aiEnabled = newAI;
+    hideMenus = newMenus;
+    advanceAllowed = newAdvance;
+    if (!advanceAllowed && fallbackEpisode) fallbackEpisode.request = 0;
+    if (!aiEnabled) pendingMappedAI = null;
+    if (filtersChanged) {
+      cacheDirty = true;
       scan();
-    }
+    } else if (advanceChanged) schedule();
   }
   function report() {
     return { version: 1, session, count, aiCount, skipCount, mode: mode(), authVisible: authVisible(), active: enabled, aiActive: aiEnabled, hidden: activeRoots.size,
       aiCandidates: aiInspection.candidates, aiMapped: aiInspection.mapped, aiUnresolved: aiInspection.unresolved, aiHidden: aiInspection.hidden,
       aiVisible: aiInspection.visible, aiFallbackAttempts: fallbackAttempts, aiFallbackSuccess: fallbackSuccess, aiNextKnown: aheadCheckedTotal,
-      aiSwipeRequest: aiEnabled && advanceAllowed && fallbackEpisode ? fallbackEpisode.request : 0 };
+      aiSwipeRequest: aiEnabled && advanceAllowed && fallbackEpisode ? fallbackEpisode.request : 0,
+      scanMs: lastScanMs };
   }
   function start() {
     if (observer) return;
-    observer = new MutationObserver(schedule);
+    observer = new MutationObserver(() => { cacheDirty = true; schedule(); });
     observer.observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
       attributeFilter: ["aria-label", "title", "data-testid", "data-ad", "data-sponsored", "data-ai-generated", "src", "href", "type", "autocomplete", "name", "hidden"]
     });
-    window.addEventListener("scroll", schedule, { passive: true, capture: true });
+    window.addEventListener("scroll", () => { lastScrollEvent = Date.now(); schedule(); }, { passive: true, capture: true });
     window.addEventListener("popstate", schedule);
-    window.addEventListener("touchstart", () => { touching = true; manualUntil = Date.now() + 700; }, { passive: true, capture: true });
+    window.addEventListener("touchstart", () => { touching = true; touchStarted = Date.now(); manualUntil = touchStarted + 700; }, { passive: true, capture: true });
     const touchEnd = () => { touching = false; manualUntil = Date.now() + 700; schedule(); };
     window.addEventListener("touchend", touchEnd, { passive: true, capture: true });
     window.addEventListener("touchcancel", touchEnd, { passive: true, capture: true });
     // Stop an automatically restarted hidden video.
     document.addEventListener("play", event => {
       if ((enabled || aiEnabled) && event.target instanceof HTMLVideoElement &&
-          event.target.closest("." + CLASS_REEL + ",." + CLASS_FEED + ",." + CLASS_AI_REEL + ",." + CLASS_AI_FEED)) {
+          event.target.closest("." + CLASS_REEL + ",." + CLASS_FEED + ",." + CLASS_AI_FEED)) {
         try { event.target.pause(); } catch (_) {}
       }
     }, true);
-    window.setInterval(schedule, 900);
+    window.setInterval(schedule, 1100);
     schedule();
   }
   window.__reelsBrowserV1 = { version: 1, configure, report, scan, claimAiSwipe };
