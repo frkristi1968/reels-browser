@@ -5,6 +5,7 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 const script = fs.readFileSync(path.join(__dirname, "../app/src/main/assets/reels_filter.js"), "utf8");
 let passed = 0;
+const failures = [];
 
 const css = `<style>
 body{margin:0;background:#111;color:white;font:16px Arial}
@@ -46,7 +47,9 @@ async function run() {
   async function report() {return page.evaluate(() => window.__reelsBrowserV1.report());}
   async function has(id, cls) {return page.locator("#"+id).evaluate((e,c)=>e.classList.contains(c),cls);}
   async function test(name, fn) {
-    console.log("TEST  " + name); await fn(); passed++; console.log("PASS  " + name);
+    console.log("TEST  " + name);
+    try { await fn(); passed++; console.log("PASS  " + name); }
+    catch (err) { failures.push(name); console.error("FAIL  " + name, err); }
   }
   try {
     await test("Sponsored Reel hidden and next Reel scrolled into view", async () => {
@@ -425,6 +428,7 @@ async function run() {
       assert.equal((await report()).aiSwipeRequest,0);
     });
     assert.deepEqual(errors, []);
+    assert.deepEqual(failures, [], "Browser filter test failures");
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");
   } finally {
     await browser.close();

@@ -756,7 +756,7 @@
     }
     if (enabled && kind !== "other") {
       for (const marker of markerCache.ad) {
-        if (marker.isConnected !== false && label(marker) && (kind !== "reels" || nearViewport(marker)))
+        if (marker.isConnected !== false && label(marker))
           add(rootFor(marker, kind, "ad"), "ad");
       }
     }
