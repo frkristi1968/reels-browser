@@ -1,4 +1,4 @@
-# Testplan · 0.1.8
+# Testplan · 0.1.9
 
 ## Utført i dette utviklingsmiljøet
 
@@ -9,7 +9,7 @@
 
 ## Ikke utført
 
-- Femti Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
+- Femtåtte Playwright-tester i ekte Chromium er inkludert, men kunne ikke kjøres i dette miljøet. Den installerte chromium-startfilen peker til et manglende nettleserprogram. GitHub Actions kjører disse før bygging.
 - Kotlin/Android-kompilering og Android lint: ikke utført; Gradle og Android SDK manglet lokalt.
 - APK-signering/installasjon, innlogging, persistering av cookies, live annonser, og fullskjerm på en Android-telefon: ikke testet.
 
@@ -84,3 +84,9 @@ Playwright-tester bruker kun egen, syntetisk test-HTML. Alle forespørsler er av
 - Se ordinære og flere etterfølgende KI-merkede Reels. Kontroller at første tilgjengelige kort uten synlig KI-merke nås, at posisjonen er nøyaktig, og at ingen ordinære kort hoppes over.
 - Sjekk at buffer fylles etter hvert sveip, og at den ikke gjør layoutbelastende arbeid mens fingeren holdes nede. En KI-Reel uten et identifisert neste kort må aldri låse navigeringen.
 - Undersøk KI-diagnose: antall tilgjengelige neste slots og KI-merker. Ingen videodata lagres lokalt i denne bufferen. Ingen svarte KI-deksler. Reell smoothness, merker og WebView-gester må testes på telefon.
+
+## 0.1.9: Plassering av hele Reels i vanlig visning og fullskjerm
+
+- Test manuell sveiping i begge visninger med begge filtre av og med KI-filter aktivt. Kontroller at en Reel står helt plassert og at brukeren fortsatt kan sveipe tilbake.
+- Bytt til/fra fullskjerm og roter telefonen på en Reel lenger ute i listen; samme identifiserte kort skal beholdes. Prøv også automatisk KI-hopp og reservehopp.
+- Ved delte kort, sjekk KI-diagnose for siste posisjonsavvik, antall rettinger og synlige kort. Testsiden bekrefter geometrien med statiske og responsive sythetiske kort, men ingen fysisk telefon er tilkoblet.

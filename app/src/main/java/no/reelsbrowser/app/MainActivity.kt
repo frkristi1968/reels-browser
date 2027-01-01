@@ -97,6 +97,9 @@ class MainActivity : Activity() {
     private var aiEnabled = false
     private var hideMenus = true
     private var fullscreen = false
+    private var viewportRevision = 0
+    private var viewportBlockedUntil = 0L
+    private val viewportSync = Runnable { syncFilter() }
     private var active = false
     private var ready = false
     private var rendererGone = false
@@ -356,6 +359,11 @@ class MainActivity : Activity() {
 
     @Suppress("SetJavaScriptEnabled")
     private fun configureWebView() {
+        web.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                noteViewportChange(false)
+            }
+        }
         WebView.setWebContentsDebuggingEnabled(false)
         web.settings.apply {
             javaScriptEnabled = true
@@ -614,7 +622,7 @@ class MainActivity : Activity() {
                  !(/^\/(?:reels|reel|feed)(?:\/|$)/i.test(location.pathname) || location.pathname === '/')) return null;
               ${install}
               if (!window.__reelsBrowserV1 || window.__reelsBrowserV1.version !== 1) return null;
-              window.__reelsBrowserV1.configure({enabled:${filterEnabled},aiEnabled:${aiEnabled},hideMenus:${hideMenus},advanceAllowed:${hasWindowFocus() && active && !manualTouchActive && aiSwipe == null}});
+              window.__reelsBrowserV1.configure({enabled:${filterEnabled},aiEnabled:${aiEnabled},hideMenus:${hideMenus},advanceAllowed:${hasWindowFocus() && active && !manualTouchActive && aiSwipe == null && customVideo == null && !pageFailed && SystemClock.uptimeMillis() >= viewportBlockedUntil},fullscreen:$fullscreen,viewportRevision:$viewportRevision});
               return JSON.stringify(window.__reelsBrowserV1.report());
             })()
         """.trimIndent()
@@ -643,7 +651,8 @@ class MainActivity : Activity() {
                     report.optInt("aiUnresolved", -1), report.optInt("aiHidden", -1),
                     report.optInt("aiVisible", -1), report.optInt("aiFallbackAttempts", -1),
                     report.optInt("aiFallbackSuccess", -1), report.optInt("aiNextKnown", -1),
-                    report.optInt("scanMs", -1), report.optInt("aiBuffered", -1), report.optInt("aiBufferedMarked", -1), report.optInt("aiNextReady", -1)
+                    report.optInt("scanMs", -1), report.optInt("aiBuffered", -1), report.optInt("aiBufferedMarked", -1), report.optInt("aiNextReady", -1),
+                    report.optInt("positionCorrections", -1), report.optInt("positionErrorPx", -1), report.optInt("positionSlots", -1)
                 )
                 latestAiInspection = if (counts.all { it in 0..100_000 } && report.optBoolean("aiActive") == aiEnabled) counts else null
                 updateStats(report)
@@ -663,7 +672,7 @@ class MainActivity : Activity() {
 
     private fun canAiSwipe(): Boolean = active && ready && aiEnabled && !rendererGone &&
         !pageFailed && !authActive() && customVideo == null && hasWindowFocus() &&
-        !manualTouchActive && SystemClock.uptimeMillis() - lastManualTouch >= 280 &&
+        !manualTouchActive && SystemClock.uptimeMillis() >= viewportBlockedUntil && SystemClock.uptimeMillis() - lastManualTouch >= 280 &&
         web.width > dp(100) && web.height > dp(160) && reelsRoute()
 
     private fun tryAiSwipe(session: String, token: Int) {
@@ -720,8 +729,8 @@ class MainActivity : Activity() {
         val down = SystemClock.uptimeMillis()
         // Stay near the middle of content, clear of account and side buttons.
         val x = web.width * .45f
-        val start = web.height * .72f
-        val end = web.height * .18f
+        val start = web.height * .80f
+        val end = web.height * .14f
         val gesture = AiSwipe(epoch, down, x, start, end, start)
         aiSwipe = gesture
         dispatchSwipeEvent(gesture, MotionEvent.ACTION_DOWN, start)
@@ -741,7 +750,7 @@ class MainActivity : Activity() {
                     aiSwipe = null
                     handler.postDelayed({ syncFilter() }, 250)
                 }
-            }, 34)
+            }, 28)
         }
         move(1)
     }
@@ -759,7 +768,7 @@ class MainActivity : Activity() {
             manualTouchActive = true
         } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
             manualTouchActive = false
-            if (aiEnabled && ::web.isInitialized && reelsRoute()) {
+            if (::web.isInitialized && reelsRoute()) {
                 handler.post { syncFilter() }
             }
         }
@@ -1161,7 +1170,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Avbryt", null)
                 .setPositiveButton("Slett") { _, _ -> clearSession() }.show()
         }
-        body.addView(textLabel("Prototype 0.1.8 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
+        body.addView(textLabel("Prototype 0.1.9 • Uavhengig nettleser, ikke tilknyttet Instagram.", 12f, muted).apply {
             setPadding(0, dp(16), 0, 0)
         })
         dialog.show()
@@ -1175,7 +1184,7 @@ class MainActivity : Activity() {
             rendererGone || !ready || !AuthNavigationPolicy.filterAllowed(web.url) ->
                 "Åpne Reels eller Feed og vent til siden er lastet."
             counts == null -> "Filteret har ikke rapportert ennå. Vent et øyeblikk og prøv igjen."
-            else -> "KI-filteret er aktivt.\n\nMulige KI-merker på siden: ${counts[0]}\nMerker knyttet til innlegg: ${counts[1]}\nMerker uten tilhørende innlegg: ${counts[2]}\nKI-feedkort skjult nå: ${counts[3]}\nSynlige KI-merker uten kort: ${counts[4]}\nReservehopp forsøkt: ${counts[5]}\nReservehopp bekreftet: ${counts[6]}\nForhåndssjekk: ${counts[7]} neste KI-merker\nSiste filterrunde: ${counts[8]} ms\nForhåndssjekkede neste kort: ${counts[9]} (mål 6, maks 12)\nKI-merkede i bufferen: ${counts[10]}\nNeste uten synlig KI-merke i buffer: ${if (counts[11] > 0) counts[11].toString() else "ingen klar"}\n\nHvis et synlig KI-merke ikke blir stoppet, kan disse tallene hjelpe oss å finne feilen."
+            else -> "KI-filteret er aktivt.\n\nMulige KI-merker på siden: ${counts[0]}\nMerker knyttet til innlegg: ${counts[1]}\nMerker uten tilhørende innlegg: ${counts[2]}\nKI-feedkort skjult nå: ${counts[3]}\nSynlige KI-merker uten kort: ${counts[4]}\nReservehopp forsøkt: ${counts[5]}\nReservehopp bekreftet: ${counts[6]}\nForhåndssjekk: ${counts[7]} neste KI-merker\nSiste filterrunde: ${counts[8]} ms\nForhåndssjekkede neste kort: ${counts[9]} (mål 6, maks 12)\nKI-merkede i bufferen: ${counts[10]}\nNeste uten synlig KI-merke i buffer: ${if (counts[11] > 0) counts[11].toString() else "ingen klar"}\nPosisjonsrettinger: ${counts[12]}\nSiste posisjonsavvik: ${counts[13]} CSS-piksler\nSynlige kort ved kontroll: ${counts[14]}\n\nHvis et synlig KI-merke ikke blir stoppet, kan disse tallene hjelpe oss å finne feilen."
         }
         AlertDialog.Builder(this)
             .setTitle("KI-diagnose")
@@ -1200,11 +1209,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun noteViewportChange(announce: Boolean) {
+        viewportRevision = (viewportRevision + 1) % 1_000_000
+        viewportBlockedUntil = SystemClock.uptimeMillis() + 230L
+        cancelAiSwipe()
+        if (announce && ready && scriptInstalled && !rendererGone && !authActive() && customVideo == null && reelsRoute()) {
+            // Keep only the local identity of the last whole Reel. Native
+            // resize or script-side resize events will restore its position.
+            val js = """
+                (function(){
+                  if (location.protocol !== 'https:' ||
+                     !['www.instagram.com','instagram.com','m.instagram.com'].includes(location.hostname) ||
+                     (location.port && location.port !== '443')) return;
+                  const f=window.__reelsBrowserV1;
+                  if (f && f.version===1 && typeof f.prepareViewportChange==='function') f.prepareViewportChange();
+                })()
+            """.trimIndent()
+            runCatching { web.evaluateJavascript(js, null) }
+        }
+        handler.removeCallbacks(viewportSync)
+        handler.postDelayed(viewportSync, 260L)
+    }
+
     private fun setFullscreen(value: Boolean) {
         if (value && authActive() && customVideo == null) {
             Toast.makeText(this, "Sikkerhetssiden viser alltid nettstedsdomenet.", Toast.LENGTH_SHORT).show()
             return
         }
+        if (fullscreen != value) noteViewportChange(true)
         fullscreen = value
         header.visibility = if (value) View.GONE else View.VISIBLE
         footer.visibility = if (value) View.GONE else View.VISIBLE

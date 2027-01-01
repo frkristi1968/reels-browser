@@ -60,6 +60,14 @@
   let markerCache = { ad: [], ai: [] }, cacheDirty = true, lastCollect = 0, lastScan = 0;
   let scanVideoCounts = new WeakMap(), pendingMappedAI = null, lastScanMs = 0;
   let lastScrollEvent = 0;
+  // Reel positioning is independent of filtering, and uses actual scroll
+  // slot geometry in both normal and immersive mode.
+  let settleTimer = 0, settledAnchor = null, landing = null;
+  let viewportDirty = false, viewportAt = 0, resizeAnchor = null;
+  let fullscreenMode = false, nativeViewportRevision = null;
+  let positionGesture = 0, lastPositionCorrection = 0, positionCorrections = 0;
+  let positionErrorPx = 0, positionSlots = 0;
+
   let buffer = null, pendingBuffered = null;
   let fastTimer = 0, fastMutations = [], lastFast = 0;
   let manualGesture = null, gestureGeneration = 0, earlyHopCount = 0;
@@ -340,7 +348,7 @@
   }
   function findScrollable(root) {
     for (let p = root.parentElement; p && p !== document.body; p = p.parentElement) {
-      if (/auto|scroll/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight + 4) return p;
+      if (/auto|scroll|overlay/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight + 4) return p;
     }
     return document.scrollingElement || document.documentElement;
   }
@@ -539,9 +547,12 @@
     // slots rather than CSS snap. Accept only a tightly bounded sibling
     // sequence with actual contiguous geometry; never guess an offset.
     const parent=el.parentElement;
-    if (!parent || (parent!==scroller && parent.parentElement!==scroller) ||
+    if (!parent || !scroller.contains(parent) ||
         r.width<window.innerWidth*.75 || r.height<viewport*.80 ||
         r.height>viewport*1.23) return false;
+    let depth=0, wrapper=parent;
+    while (wrapper && wrapper!==scroller && depth<5) { wrapper=wrapper.parentElement; depth++; }
+    if (wrapper!==scroller) return false;
     for (const neighbor of [el.previousElementSibling,el.nextElementSibling]) {
       if (!neighbor || neighbor.matches('nav,[role="navigation"],[role="dialog"]')) continue;
       const n=neighbor.getBoundingClientRect();
@@ -591,21 +602,67 @@
     }
     return null;
   }
+  function visualBounds() {
+    const v=window.visualViewport;
+    const left=v && Number.isFinite(v.offsetLeft)?v.offsetLeft:0;
+    const top=v && Number.isFinite(v.offsetTop)?v.offsetTop:0;
+    const width=v && v.width>0?v.width:window.innerWidth;
+    const height=v && v.height>0?v.height:window.innerHeight;
+    return {left,top,right:left+width,bottom:top+height,width,height};
+  }
+  function scrollPort(scroller) {
+    const doc=scroller===document.scrollingElement || scroller===document.documentElement;
+    const bounds=visualBounds();
+    if (doc) {
+      const h=scroller.clientHeight||window.innerHeight;
+      return {top:0,height:h,scale:1,visibleTop:bounds.top,visibleBottom:Math.min(h,bounds.bottom)};
+    }
+    const r=scroller.getBoundingClientRect(), h=scroller.clientHeight||window.innerHeight;
+    const scale=scroller.offsetHeight>0 && r.height>0 ? r.height/scroller.offsetHeight : 1;
+    // Bounding rect is visual CSS px; scrollTop/clientHeight are layout CSS px.
+    const top=r.top+(scroller.clientTop||0)*scale;
+    return {top,height:h,scale,visibleTop:Math.max(top,bounds.top),visibleBottom:Math.min(top+h*scale,bounds.bottom)};
+  }
+  function slotOverlap(card,scroller) {
+    const port=scrollPort(scroller), r=card.getBoundingClientRect();
+    return Math.max(0,Math.min(r.bottom,port.visibleBottom)-Math.max(r.top,port.visibleTop));
+  }
+  function liveSlot(card,scroller) {
+    return card && scroller && card.isConnected!==false && scroller.isConnected!==false &&
+      scroller.contains(card) && isSnapCard(card,scroller);
+  }
+  function snapCandidates() {
+    if (typeof document.elementFromPoint !== "function") return [];
+    const v=visualBounds(), found=[];
+    const consider=hit=>{
+      if (!hit) return;
+      const scroller=findScrollable(hit), card=snapCardFor(hit,scroller);
+      if (!liveSlot(card,scroller) || found.some(x=>x.card===card)) return;
+      const port=scrollPort(scroller);
+      const h=port.visibleBottom-port.visibleTop;
+      if (h<v.height*.50 || slotOverlap(card,scroller)<h*.08) return;
+      found.push({card,scroller});
+    };
+    // The visible Reel region may be shorter than the WebView because
+    // Instagram reserves its own navigation. A midpoint alone can land
+    // exactly at the boundary between two half-visible Reels.
+    for (const y of [.50,.30,.70,.17,.83]) {
+      const xx=v.left+v.width*.43, yy=v.top+v.height*y;
+      consider(document.elementFromPoint(xx,yy));
+      if (!found.length && typeof document.elementsFromPoint==="function")
+        for (const hit of document.elementsFromPoint(xx,yy).slice(0,5)) consider(hit);
+    }
+    if (!found.length) {
+      const visible=[...activeRoots].filter(visibleReel);
+      if (visible.length===1) consider(visible[0]);
+    }
+    return found;
+  }
   function currentSnap() {
-    if (typeof document.elementFromPoint !== "function") return null;
-    const hit = document.elementFromPoint(window.innerWidth*.45, window.innerHeight*.5);
-    if (hit) {
-      const scroller = findScrollable(hit), card = snapCardFor(hit, scroller);
-      if (card && visibleReel(card)) return {card, scroller};
-    }
-    // A detached UI overlay may cover the center. Trust only a unique
-    // visible mapped Reel with a real snap ancestor.
-    const visible = [...activeRoots].filter(visibleReel);
-    if (visible.length === 1) {
-      const scroller = findScrollable(visible[0]), card = snapCardFor(visible[0], scroller);
-      if (card && visibleReel(card)) return {card, scroller};
-    }
-    return null;
+    const found=snapCandidates();
+    if (!found.length) return null;
+    found.sort((a,b)=>slotOverlap(b.card,b.scroller)-slotOverlap(a.card,a.scroller));
+    return found[0];
   }
   function contiguousNext(card, scroller) {
     const next = nextSnapCard(card, scroller);
@@ -666,8 +723,9 @@
       pendingBuffered=null; return false;
     }
     const movement=p.scroller.scrollTop-p.scroll;
-    const arrived=movement>p.viewport*.20 && visibleReel(p.target);
-    if (!arrived && now-p.at<850) return true;
+    const arrived=movement>p.viewport*.20 && liveSlot(p.target,p.scroller) &&
+      Math.abs(alignmentDelta(p.scroller,p.target))<8;
+    if (!arrived && now-p.at<1700) return true;
     let confirmed=0;
     // Count only cards demonstrably passed by actual forward movement,
     // not merely the intended destination. Recycled DOM references do
@@ -689,13 +747,13 @@
   function tryBufferedHop(kind, now = Date.now()) {
     if (kind !== "reels" || !aiEnabled || !advanceAllowed || touching ||
         now < manualUntil || (typeof document.visibilityState === "string" && document.visibilityState !== "visible") ||
-        now-lastScroll < AI_COOLDOWN || pendingMappedAI || pendingBuffered) return false;
+        now-lastScroll < AI_COOLDOWN || pendingMappedAI || pendingBuffered || viewportDirty || landing) return false;
     const plan=bufferPlan();
     if (!plan) return false;
     const {scroller, skipped, target} = plan;
     const first=skipped[0];
     // A genuine current card must still occupy the center when executing.
-    if (!visibleReel(first.card)) return false;
+    if (slotOverlap(first.card,scroller) < scrollPort(scroller).height*scrollPort(scroller).scale*.32) return false;
     const actual=currentSnap();
     if (!actual || actual.card!==first.card || actual.scroller!==scroller) return false;
     return executeBuffered(plan,kind,now);
@@ -707,11 +765,9 @@
     if (failed && failed.marker===first.marker && now-failed.at<1500) return false;
     const mapped=reelRoot(first.marker);
     const isFallback=!mapped;
-    const doc=scroller===document.scrollingElement || scroller===document.documentElement;
-    const top=doc?0:scroller.getBoundingClientRect().top+(scroller.clientTop||0);
-    const viewport=scroller.clientHeight||window.innerHeight;
+    const port=scrollPort(scroller), viewport=port.height;
     const items=skipped.map(item=>({card:item.card,marker:item.marker,key:rootKey(item.card),
-      distance:item.card.getBoundingClientRect().bottom-top}));
+      distance:(item.card.getBoundingClientRect().bottom-port.top)/port.scale}));
     if (!items.length) return false;
     pendingBuffered={scroller, target, skipped:items, scroll:scroller.scrollTop, viewport, at:now, fallback:isFallback};
     if (!alignCard(scroller,target)) { pendingBuffered=null; return false; }
@@ -748,7 +804,7 @@
   }
   function earlyAdvance(g, now) {
     if (g.generation!==gestureGeneration || touching || !aiEnabled ||
-        !advanceAllowed || pendingBuffered || pendingMappedAI ||
+        !advanceAllowed || pendingBuffered || pendingMappedAI || viewportDirty || landing ||
         now-g.at>2800 || now-lastScroll<AI_COOLDOWN ||
         mode()!=="reels" || (typeof document.visibilityState==="string" && document.visibilityState!=="visible")) return;
     const b=g.b, origin=b.slots[0], first=b.slots[1];
@@ -820,6 +876,7 @@
     const pending=fastMutations; fastMutations=[];
     if (pending.length) collectFastMutations(pending);
     const busy=finishBuffered("reels",now);
+    if (viewportDirty || landing) { scheduleSettle(); if (advanceAllowed) scheduleFast(); return; }
     if (busy || pendingMappedAI) { scheduleFast(); return; }
     buildBuffer();
     if (tryBufferedHop("reels",now)) return;
@@ -842,32 +899,175 @@
       try { fastCheck(); } catch (_) { /* preserve the site's native scroll */ }
     },delay);
   }
-  function alignCard(scroller, card) {
-    const isDocument = scroller === document.scrollingElement || scroller === document.documentElement;
-    const outer = scroller.getBoundingClientRect(), r = card.getBoundingClientRect();
-    const style = getComputedStyle(scroller);
-    const padTop = parseFloat(style.scrollPaddingTop) || 0;
-    const padBottom = parseFloat(style.scrollPaddingBottom) || 0;
-    const top = isDocument ? 0 : outer.top + (scroller.clientTop || 0);
-    const h = isDocument ? window.innerHeight : (scroller.clientHeight || window.innerHeight);
-    const marginTop = parseFloat(getComputedStyle(card).scrollMarginTop) || 0;
-    const marginBottom = parseFloat(getComputedStyle(card).scrollMarginBottom) || 0;
-    const boxTop = r.top - marginTop, boxBottom = r.bottom + marginBottom;
-    const viewTop = top + padTop, viewBottom = top + h - padBottom;
-    const mode = blockSnapAlign(card) || "start";
-    const delta = mode === "center" ? (boxTop + boxBottom - viewTop - viewBottom) / 2 :
-      (mode === "end" ? boxBottom - viewBottom : boxTop - viewTop);
-    if (!Number.isFinite(delta) || delta < 10) return false;
-    // Scroll to a real card's alignment point, not an estimated page height.
-    // CSS snap will settle the site at its own position.
-    if (typeof scroller.scrollBy === "function")
-      {
-        try { scroller.scrollBy({ top: delta, left: 0, behavior: "instant" }); }
-        catch (_) { scroller.scrollBy({ top: delta, left: 0, behavior: "auto" }); }
-      }
-    else if (typeof card.scrollIntoView === "function")
-      card.scrollIntoView({ block: mode, inline: "nearest", behavior: "instant" });
+  function cssLength(value,basis) {
+    const n=parseFloat(value);
+    if (!Number.isFinite(n)) return 0;
+    return String(value).trim().endsWith("%") ? n*basis/100 : n;
+  }
+  function alignmentDelta(scroller,card) {
+    const port=scrollPort(scroller), r=card.getBoundingClientRect();
+    const style=getComputedStyle(scroller), cardStyle=getComputedStyle(card);
+    const h=port.height, scale=port.scale||1;
+    const padTop=cssLength(style.scrollPaddingTop,h)*scale;
+    const padBottom=cssLength(style.scrollPaddingBottom,h)*scale;
+    const marginTop=cssLength(cardStyle.scrollMarginTop,h)*scale;
+    const marginBottom=cssLength(cardStyle.scrollMarginBottom,h)*scale;
+    const boxTop=r.top-marginTop, boxBottom=r.bottom+marginBottom;
+    const viewTop=port.top+padTop, viewBottom=port.top+h*scale-padBottom;
+    const mode=blockSnapAlign(card)||"start";
+    const d=mode==="center"?(boxTop+boxBottom-viewTop-viewBottom)/2:
+      (mode==="end"?boxBottom-viewBottom:boxTop-viewTop);
+    return d/scale;
+  }
+  function positionAnchor(card,scroller) {
+    return {card,scroller,key:rootKey(card),route:location.pathname,
+      scroll:scroller.scrollTop,gesture:positionGesture,at:Date.now()};
+  }
+  function anchorValid(a) {
+    return !!a && a.route===location.pathname && liveSlot(a.card,a.scroller) &&
+      rootKey(a.card)===a.key;
+  }
+  function scrollExact(scroller,card,allowBack=false,track=true) {
+    const delta=alignmentDelta(scroller,card);
+    if (!Number.isFinite(delta) || Math.abs(delta)<3 || (!allowBack && delta<3)) return false;
+    const before=scroller.scrollTop;
+    const limit=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
+    const to=Math.max(0,Math.min(limit,before+delta));
+    if (Math.abs(to-before)<3) return false;
+    // Absolute measured slot, not one screen's height, and never inherit
+    // the site's smooth animation during an automatic landing correction.
+    if (typeof scroller.scrollTo==="function") {
+      try { scroller.scrollTo({top:to,left:scroller.scrollLeft||0,behavior:"instant"}); }
+      catch (_) { scroller.scrollTo({top:to,left:scroller.scrollLeft||0,behavior:"auto"}); }
+    } else if (typeof scroller.scrollBy==="function") {
+      try { scroller.scrollBy({top:to-before,left:0,behavior:"instant"}); }
+      catch (_) { scroller.scrollBy({top:to-before,left:0,behavior:"auto"}); }
+    } else if (!allowBack && typeof card.scrollIntoView==="function") {
+      card.scrollIntoView({block:blockSnapAlign(card)||"start",inline:"nearest",behavior:"instant"});
+    } else return false;
+    if (track && liveSlot(card,scroller)) {
+      landing={...positionAnchor(card,scroller), fixes:0};
+      scheduleSettle();
+    }
     return true;
+  }
+  function alignCard(scroller,card) { return scrollExact(scroller,card,false,true); }
+  function rememberSlot(card,scroller) {
+    settledAnchor=positionAnchor(card,scroller);
+    positionErrorPx=Math.min(100000,Math.round(Math.abs(alignmentDelta(scroller,card)))||0);
+  }
+  function clearPosition() {
+    settledAnchor=null; resizeAnchor=null; landing=null;
+    viewportDirty=false; positionErrorPx=0; positionSlots=0;
+  }
+  function prepareViewportChange() {
+    if (mode()!=="reels") { clearPosition(); return; }
+    if (!viewportDirty) {
+      resizeAnchor=touching?null:(landing||settledAnchor);
+      if (!resizeAnchor && !touching) {
+        const current=currentSnap();
+        if (current && Math.abs(alignmentDelta(current.scroller,current.card))<8)
+          resizeAnchor=positionAnchor(current.card,current.scroller);
+      }
+    }
+    viewportDirty=true; viewportAt=Date.now();
+    // Old target positions are invalid after a resize: retain only the
+    // identity of a previously settled card, never cached pixel offsets.
+    landing=null; clearBuffer(); pendingMappedAI=null; fallbackEpisode=null;
+    scheduleSettle();
+  }
+  function splitSlotChoice(found) {
+    if (!found.length) return null;
+    // All candidate cards must share the actual large scrollport. A
+    // caption's nested scroller or overlay should not be repositioned.
+    const first=found[0], scroller=first.scroller, port=scrollPort(scroller);
+    const h=port.visibleBottom-port.visibleTop;
+    const candidates=found.filter(x=>x.scroller===scroller && liveSlot(x.card,scroller))
+      .map(x=>({card:x.card,overlap:slotOverlap(x.card,scroller),r:x.card.getBoundingClientRect()}))
+      .filter(x=>x.r.height>=h*.77 && x.r.height<=h*1.45 && x.overlap>h*.08);
+    if (!candidates.length) return null;
+    candidates.sort((a,b)=>b.overlap-a.overlap);
+    let chosen=candidates[0];
+    const other=candidates.find(x=>x.card!==chosen.card &&
+      (contiguousNext(chosen.card,scroller)===x.card || contiguousNext(x.card,scroller)===chosen.card));
+    // Only correct ordinary manual movement when there really are two
+    // adjacent partial cards; an ordinary aligned Reel never advances.
+    const split=!!other && other.overlap>h*.10 && chosen.overlap<h*.94;
+    if (split && Math.abs(chosen.overlap-other.overlap)<h*.06 && settledAnchor &&
+        settledAnchor.scroller===scroller) {
+      const direction=scroller.scrollTop-settledAnchor.scroll;
+      if (Math.abs(direction)>8 && ((direction>0 && other.r.top>chosen.r.top) ||
+          (direction<0 && other.r.top<chosen.r.top))) chosen=other;
+    }
+    return {card:chosen.card,scroller,split,h,slots:candidates.length};
+  }
+  function settlePosition() {
+    const now=Date.now();
+    if (touching || now<manualUntil || now-lastScrollEvent<SCROLL_SETTLE_MS ||
+        (viewportDirty && now-viewportAt<170)) {
+      if (!touching) scheduleSettle();
+      return;
+    }
+    if (mode()!=="reels") { clearPosition(); return; }
+    if (!advanceAllowed || (typeof document.visibilityState==="string" && document.visibilityState!=="visible")) return;
+    if (viewportDirty) {
+      const a=resizeAnchor;
+      viewportDirty=false; resizeAnchor=null;
+      if (anchorValid(a)) {
+        if (scrollExact(a.scroller,a.card,true,true)) {
+          positionCorrections++; lastPositionCorrection=now;
+          return;
+        }
+        rememberSlot(a.card,a.scroller);
+      }
+    }
+    if (landing) {
+      const l=landing;
+      if (anchorValid(l) && l.gesture===positionGesture) {
+        const d=alignmentDelta(l.scroller,l.card);
+        positionErrorPx=Math.min(100000,Math.round(Math.abs(d))||0);
+        if (Math.abs(d)<4) { rememberSlot(l.card,l.scroller); landing=null; }
+        else if (l.fixes<1 && now-l.at<1800 &&
+            Math.abs(d)<(l.scroller.clientHeight||window.innerHeight)*.85) {
+          l.fixes++;
+          if (scrollExact(l.scroller,l.card,true,false)) {
+            positionCorrections++; lastPositionCorrection=now;
+            scheduleSettle(); return;
+          }
+          landing=null;
+        } else landing=null;
+        // Don't chase a failing landing with repeated manual corrections.
+        lastPositionCorrection=now;
+      } else landing=null;
+    }
+    const found=snapCandidates();
+    found.sort((a,b)=>slotOverlap(b.card,b.scroller)-slotOverlap(a.card,a.scroller));
+    const choice=splitSlotChoice(found);
+    positionSlots=choice?choice.slots:0;
+    if (!choice) return;
+    const d=alignmentDelta(choice.scroller,choice.card);
+    positionErrorPx=Math.min(100000,Math.round(Math.abs(d))||0);
+    if (choice.split && Math.abs(d)>8 && now-lastPositionCorrection>900 &&
+        Math.abs(d)<=choice.h*.75) {
+      // Signed movement permits correcting to the preceding card as well
+      // as the next one. Only one correction, after the swipe settles.
+      lastPositionCorrection=now;
+      if (scrollExact(choice.scroller,choice.card,true,true)) {
+        positionCorrections++; return;
+      }
+    }
+    if (Math.abs(d)<8) rememberSlot(choice.card,choice.scroller);
+    if (aiEnabled) scheduleFast();
+  }
+  function scheduleSettle() {
+    if (settleTimer || touching || !/^\/(?:reels|reel)(?:\/|$)/i.test(location.pathname)) return;
+    const now=Date.now();
+    const delay=Math.max(90,SCROLL_SETTLE_MS-(now-lastScrollEvent),manualUntil-now,
+      viewportDirty?170-(now-viewportAt):0);
+    settleTimer=window.setTimeout(()=>{
+      settleTimer=0;
+      try { settlePosition(); } catch (_) { /* never obstruct native gestures */ }
+    },delay);
   }
   function precheckNext(candidates, next) {
     nextKnownAI = candidates.some(marker => next.contains(marker)) ? 1 : 0;
@@ -875,7 +1075,7 @@
   }
   function processFallback(candidates, kind, mappedCurrent) {
     if (!aiEnabled || kind !== "reels") { fallbackEpisode = null; nextKnownAI = 0; return 0; }
-    if (pendingBuffered) return 0;
+    if (pendingBuffered || viewportDirty || landing) return 0;
     const visible = candidates.map(visibleDisclosure).filter(Boolean);
     // Prefer real hit-tested text and the compact lower-screen chip.
     visible.sort((a, b) => Number(b.hit) - Number(a.hit) || b.y - a.y || a.area - b.area);
@@ -931,7 +1131,7 @@
   }
   function claimAiSwipe(token) {
     const ep = fallbackEpisode;
-    if (!aiEnabled || !advanceAllowed || pendingBuffered || mode() !== "reels" || touching ||
+    if (!aiEnabled || !advanceAllowed || pendingBuffered || viewportDirty || landing || mode() !== "reels" || touching ||
         Date.now() < manualUntil || !ep || ep.request !== token || ep.attempts >= 2 || ep.nativeTried ||
         !visibleDisclosure(ep.marker)) return false;
     const current = viewSnapshot(ep.marker);
@@ -1018,7 +1218,7 @@
     if (location.pathname !== route) {
       for (const root of activeRoots) clearAd(root);
       activeRoots.clear();
-      clearBuffer();
+      clearBuffer(); clearPosition();
       route = location.pathname;
       cacheDirty = true;
       force = true;
@@ -1103,7 +1303,7 @@
     const grouped=tryBufferedHop(kind,started);
     const current = kind === "reels" ? [...activeRoots].find(visibleReel) : null;
     let currentHandled = !!current || grouped || !!pendingBuffered;
-    if (!grouped && !pendingBuffered && current && advanceAllowed && !touching && Date.now() >= manualUntil) {
+    if (!grouped && !pendingBuffered && !viewportDirty && !landing && current && advanceAllowed && !touching && Date.now() >= manualUntil) {
       // Prefer a definite next card. When the current card was mapped but
       // its successor is not identifiable, allow the same exact visible
       // badge to request a single native gesture, never a guessed offset.
@@ -1123,6 +1323,7 @@
     if (aiEnabled && kind === "reels" && pendingBuffered) scheduleFast();
     aiInspection = inspection;
     lastScanMs = Math.max(0, Math.min(100000, Date.now() - started));
+    if (kind === "reels" && !settledAnchor && !touching) scheduleSettle();
   }
   function schedule() {
     if (scheduled) return;
@@ -1147,20 +1348,26 @@
     advanceAllowed = newAdvance;
     if (!advanceAllowed && fallbackEpisode) fallbackEpisode.request = 0;
     if (!aiEnabled) { pendingMappedAI = null; clearBuffer(); }
+    const newFullscreen=typeof options.fullscreen==="boolean"?options.fullscreen:fullscreenMode;
+    const newRevision=Number.isInteger(options.viewportRevision)?options.viewportRevision:nativeViewportRevision;
+    const changedViewport=(newFullscreen!==fullscreenMode) ||
+      (nativeViewportRevision!==null && newRevision!==nativeViewportRevision);
+    fullscreenMode=newFullscreen; nativeViewportRevision=newRevision;
+    if (changedViewport) prepareViewportChange();
     if (filtersChanged) {
       cacheDirty = true;
       scan();
-    } else if (advanceChanged) { scheduleFast(); schedule(); }
+    } else if (advanceChanged) { scheduleSettle(); scheduleFast(); schedule(); }
   }
   function report() {
     return { version: 1, session, count, aiCount, skipCount, mode: mode(), authVisible: authVisible(), active: enabled, aiActive: aiEnabled, hidden: activeRoots.size,
       aiCandidates: aiInspection.candidates, aiMapped: aiInspection.mapped, aiUnresolved: aiInspection.unresolved, aiHidden: aiInspection.hidden,
       aiVisible: aiInspection.visible, aiFallbackAttempts: fallbackAttempts, aiFallbackSuccess: fallbackSuccess, aiNextKnown: aheadCheckedTotal,
-      aiSwipeRequest: aiEnabled && advanceAllowed && !pendingBuffered && fallbackEpisode ? fallbackEpisode.request : 0,
+      aiSwipeRequest: aiEnabled && advanceAllowed && !pendingBuffered && !viewportDirty && !landing && fallbackEpisode ? fallbackEpisode.request : 0,
       scanMs: lastScanMs, aiBuffered: buffer ? Math.max(0,buffer.slots.length-1) : 0,
       aiBufferedMarked: buffer ? buffer.slots.slice(1).filter(s=>s.marker).length : 0,
       aiNextReady: buffer ? Math.max(0,buffer.slots.findIndex((s,i)=>i>0 && !s.marker)) : 0,
-      aiEarlyHops: earlyHopCount };
+      aiEarlyHops: earlyHopCount, positionCorrections, positionErrorPx, positionSlots };
   }
   function start() {
     if (observer) return;
@@ -1171,18 +1378,22 @@
     });
     window.addEventListener("scroll", () => {
       lastScrollEvent = Date.now();
-      scheduleFast(); schedule();
+      scheduleSettle(); scheduleFast(); schedule();
     }, { passive: true, capture: true });
-    window.addEventListener("scrollend", () => { scheduleFast(); }, { passive: true, capture: true });
-    window.addEventListener("popstate", () => { clearBuffer(); schedule(); });
+    window.addEventListener("scrollend", () => { scheduleSettle(); scheduleFast(); }, { passive: true, capture: true });
+    window.addEventListener("popstate", () => { clearBuffer(); clearPosition(); schedule(); });
+    window.addEventListener("resize", prepareViewportChange, {passive:true});
+    if (window.visualViewport) window.visualViewport.addEventListener("resize",prepareViewportChange,{passive:true});
     window.addEventListener("touchstart", event => {
       startManualGesture(event);
+      positionGesture++; landing=null; lastPositionCorrection=0;
+      if (viewportDirty) resizeAnchor=null;
       touching = true; touchStarted = Date.now(); manualUntil = touchStarted + TOUCH_SETTLE_MS;
     }, { passive: true, capture: true });
     const touchEnd = event => {
       releaseManualGesture(event);
       touching = false; manualUntil = Date.now() + TOUCH_SETTLE_MS;
-      scheduleFast(); schedule();
+      scheduleSettle(); scheduleFast(); schedule();
     };
     window.addEventListener("touchend", touchEnd, { passive: true, capture: true });
     window.addEventListener("touchcancel", touchEnd, { passive: true, capture: true });
@@ -1196,7 +1407,7 @@
     window.setInterval(schedule, 1100);
     schedule();
   }
-  window.__reelsBrowserV1 = { version: 1, configure, report, scan, claimAiSwipe };
+  window.__reelsBrowserV1 = { version: 1, configure, report, scan, claimAiSwipe, prepareViewportChange };
   if (document.documentElement) start();
   else document.addEventListener("DOMContentLoaded", start, { once: true });
 })();

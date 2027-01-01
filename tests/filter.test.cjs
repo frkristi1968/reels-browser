@@ -558,6 +558,115 @@ async function run() {
       assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),0);
       assert.equal((await report()).aiCount,0);
     });
+    // Positioning must work without either content filter.
+    const plainSlot=(id,marked=false,height="720px")=>viewportCard(id,marked)
+      .replace("scroll-snap-align:start","scroll-snap-align:none").replace("height:720px","height:"+height);
+    await test("Ordinary split view settles on one whole card with both filters disabled", async () => {
+      await load("/reels/", "<main id='scroller' style='scroll-snap-type:none'>"+
+        plainSlot("first")+plainSlot("second")+plainSlot("third")+"</main>",
+        {enabled:false,aiEnabled:false,fullscreen:false});
+      await page.waitForTimeout(180);
+      await simulateGesture(410);
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-720)<3,null,{timeout:1300});
+      assert.equal((await report()).positionCorrections,1);
+      assert.equal(await page.locator("#second").evaluate(e=>Math.round(e.getBoundingClientRect().top)),0);
+      // A reverse swipe can correct to the preceding card as well.
+      await simulateGesture(290,190,150,190,580);
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop<3,null,{timeout:1300});
+      assert.equal((await report()).positionCorrections,2);
+      assert.equal((await report()).aiCount,0);
+    });
+    await test("Exactly half-visible cards follow the direction of the user's previous aligned position", async () => {
+      await load("/reels/", "<main id='scroller' style='scroll-snap-type:none'>"+
+        plainSlot("first")+plainSlot("second")+plainSlot("third")+"</main>",{enabled:false,aiEnabled:false});
+      await page.waitForTimeout(220);
+      await simulateGesture(360);
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-720)<3,null,{timeout:1300});
+      await page.waitForTimeout(200);
+      await simulateGesture(360,190,150,190,580);
+      await page.waitForFunction(()=>document.getElementById("scroller").scrollTop<3,null,{timeout:1300});
+    });
+    await test("A Reel already aligned after a swipe is never moved again", async () => {
+      await load("/reels/", "<main id='scroller' style='scroll-snap-type:none'>"+
+        plainSlot("first")+plainSlot("second")+plainSlot("third")+"</main>",{enabled:false,aiEnabled:false});
+      await simulateGesture(720);
+      await page.waitForTimeout(700);
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),720);
+      assert.equal((await report()).positionCorrections,0);
+    });
+    await test("Site navigation consumes viewport space but half-card correction uses the actual 620px scrollport", async () => {
+      await load("/reels/", "<main id='scroller' style='height:620px;scroll-snap-type:none'>"+
+        plainSlot("first",false,"620px")+plainSlot("second",false,"620px")+plainSlot("third",false,"620px")+
+        "</main><nav style='height:100px'>Menu</nav>",{enabled:false,aiEnabled:false,fullscreen:false});
+      await page.waitForTimeout(180);
+      await simulateGesture(345);
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-620)<3,null,{timeout:1300});
+      assert.equal(await page.locator("#second").evaluate(e=>Math.round(e.getBoundingClientRect().top)),0);
+    });
+    await test("A user holding a partially visible pair is not repositioned until release", async () => {
+      await load("/reels/", "<main id='scroller' style='scroll-snap-type:none'>"+
+        plainSlot("first")+plainSlot("second")+plainSlot("third")+"</main>",{enabled:false,aiEnabled:false});
+      await page.evaluate(()=>{
+        const el=document.getElementById("scroller"),t=new Touch({identifier:1,target:el,clientX:190,clientY:550});
+        el.dispatchEvent(new TouchEvent("touchstart",{bubbles:true,touches:[t],changedTouches:[t]}));
+        el.scrollTo({top:410,behavior:"instant"});
+      });
+      await page.waitForTimeout(450);
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),410);
+      assert.equal((await report()).positionCorrections,0);
+      await page.evaluate(()=>document.getElementById("scroller").dispatchEvent(new TouchEvent("touchend",{bubbles:true,touches:[],changedTouches:[]})));
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-720)<3,null,{timeout:1300});
+    });
+    await test("Entering and leaving fullscreen restores the same Reel after viewport height changes", async () => {
+      await page.setViewportSize({width:390,height:620});
+      try {
+        await load("/reels/", "<main id='scroller' style='height:100vh;scroll-snap-type:none;overflow-anchor:none'>"+
+          ["a","b","c","d","e"].map(id=>plainSlot(id,false,"100vh")).join("")+"</main>",
+          {enabled:false,aiEnabled:false,fullscreen:false,viewportRevision:0});
+        await page.evaluate(()=>document.getElementById("scroller").scrollTo({top:1240,behavior:"instant"}));
+        await page.waitForTimeout(350);
+        assert.equal(await page.locator("#c").evaluate(e=>Math.round(e.getBoundingClientRect().top)),0);
+        await page.evaluate(()=>window.__reelsBrowserV1.prepareViewportChange());
+        await page.setViewportSize({width:390,height:900});
+        await page.evaluate(()=>window.__reelsBrowserV1.configure({fullscreen:true,viewportRevision:1}));
+        await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-1800)<4,null,{timeout:1800});
+        assert.equal(await page.locator("#c").evaluate(e=>Math.round(e.getBoundingClientRect().top)),0);
+        await page.waitForTimeout(300);
+        await page.evaluate(()=>window.__reelsBrowserV1.prepareViewportChange());
+        await page.setViewportSize({width:390,height:620});
+        await page.evaluate(()=>window.__reelsBrowserV1.configure({fullscreen:false,viewportRevision:2}));
+        await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-1240)<4,null,{timeout:1800});
+        assert.equal(await page.locator("#c").evaluate(e=>Math.round(e.getBoundingClientRect().top)),0);
+      } finally { await page.setViewportSize({width:390,height:720}); }
+    });
+    await test("A buffered KI jump that lands short is corrected once to the intended whole card", async () => {
+      await load("/reels/", "<main id='scroller' style='scroll-snap-type:none'>"+
+        plainSlot("ki1",true)+plainSlot("ready")+plainSlot("last")+"</main>",
+        {enabled:false,aiEnabled:true,advanceAllowed:false});
+      await page.evaluate(()=>{
+        const el=document.getElementById("scroller"), real=el.scrollTo.bind(el); let calls=0;
+        el.scrollTo=options=>{ calls++; return real({...options,top:calls===1?options.top-240:options.top}); };
+        window.__reelsBrowserV1.configure({advanceAllowed:true});
+      });
+      await page.waitForFunction(()=>Math.abs(document.getElementById("scroller").scrollTop-720)<3,null,{timeout:1800});
+      await page.waitForFunction(()=>window.__reelsBrowserV1.report().aiCount===1);
+      assert.equal((await report()).positionCorrections,1);
+      assert.equal(await page.locator("#ready").evaluate(e=>Math.round(e.getBoundingClientRect().top)),0);
+    });
+    await test("If Instagram refuses a correction, the app stops trying instead of locking navigation", async () => {
+      await load("/reels/", "<main id='scroller' style='scroll-snap-type:none'>"+
+        plainSlot("first")+plainSlot("second")+plainSlot("third")+"</main>",{enabled:false,aiEnabled:false});
+      await page.evaluate(()=>{
+        const el=document.getElementById("scroller");
+        el.scrollTop=410;
+        window.positionAttempts=0;
+        el.scrollTo=()=>{ window.positionAttempts++; };
+      });
+      await page.waitForTimeout(1800);
+      const attempts=await page.evaluate(()=>window.positionAttempts);
+      assert(attempts>=1 && attempts<=2);
+      assert.equal(await page.locator("#scroller").evaluate(e=>e.scrollTop),410);
+    });
     assert.deepEqual(errors, []);
     assert.deepEqual(failures, [], "Browser filter test failures");
     console.log("\n" + passed + " checks passed; no browser JavaScript errors.");
